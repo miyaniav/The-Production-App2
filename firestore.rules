@@ -1,0 +1,725 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // Global default-deny safety net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // Core helper primitives
+    function isValidId(id) {
+      return id is string && id.size() > 0 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isOwnerUid(uid) {
+      return isSignedIn() && request.auth.uid == uid;
+    }
+
+    function orgExists(orgId) {
+      return exists(/databases/$(database)/documents/organizations/$(orgId));
+    }
+
+    function isOrgOwner(orgId) {
+      return isSignedIn()
+        && orgExists(orgId)
+        && get(/databases/$(database)/documents/organizations/$(orgId)).data.ownerUid == request.auth.uid;
+    }
+
+    function memberDocExists(orgId) {
+      return isSignedIn()
+        && exists(/databases/$(database)/documents/organizations/$(orgId)/members/$(request.auth.uid));
+    }
+
+    function isOrgMember(orgId) {
+      return isSignedIn() && (
+        isOrgOwner(orgId) ||
+        (memberDocExists(orgId) &&
+          get(/databases/$(database)/documents/organizations/$(orgId)/members/$(request.auth.uid)).data.status == 'Active')
+      );
+    }
+
+    function getOrgRole(orgId) {
+      return isOrgOwner(orgId)
+        ? 'Admin'
+        : get(/databases/$(database)/documents/organizations/$(orgId)/members/$(request.auth.uid)).data.role;
+    }
+
+    function isOrgAdmin(orgId) {
+      return isOrgMember(orgId) && getOrgRole(orgId) == 'Admin';
+    }
+
+    function isOrgRole(orgId, allowedRoles) {
+      return isOrgMember(orgId) && (getOrgRole(orgId) in allowedRoles);
+    }
+
+    // User Private Profile & Workspace Membership Index
+    match /users/{userId} {
+      function isValidUser(data) {
+        return data.uid is string && data.uid == request.auth.uid && data.uid.size() <= 128
+          && data.email is string && data.email.size() <= 256
+          && (!('displayName' in data) || (data.displayName is string && data.displayName.size() <= 128))
+          && (!('photoURL' in data) || (data.photoURL is string && data.photoURL.size() <= 1024))
+          && (!('activeOrgId' in data) || (data.activeOrgId is string && data.activeOrgId.size() <= 128))
+          && (!('createdAt' in data) || (data.createdAt is string && data.createdAt.size() <= 64));
+      }
+
+      allow get: if isValidId(userId) && isOwnerUid(userId);
+      allow list: if false;
+      allow create: if isValidId(userId) && isOwnerUid(userId) && isValidUser(incoming());
+      allow update: if isValidId(userId) && isOwnerUid(userId) && isValidUser(incoming())
+        && incoming().uid == existing().uid;
+      allow delete: if false;
+
+      match /memberships/{orgId} {
+        function isValidMembershipIndex(data) {
+          return isValidId(data.orgId)
+            && data.orgName is string && data.orgName.size() > 0 && data.orgName.size() <= 128
+            && data.role in ['Admin', 'Production Manager', 'Warehouse Lead', 'Lead Engineer', 'Technician', 'Finance & Billing']
+            && data.joinedAt is string && data.joinedAt.size() <= 64
+            && (!('slug' in data) || (data.slug is string && data.slug.size() <= 64));
+        }
+
+        allow get: if isValidId(userId) && isValidId(orgId) && isOwnerUid(userId);
+        allow list: if isValidId(userId) && isOwnerUid(userId);
+        allow create: if isValidId(userId) && isValidId(orgId) && isOwnerUid(userId)
+          && incoming().orgId == orgId
+          && isValidMembershipIndex(incoming())
+          && isOrgMember(orgId);
+        allow update: if isValidId(userId) && isValidId(orgId) && isOwnerUid(userId)
+          && isValidMembershipIndex(incoming())
+          && incoming().orgId == existing().orgId
+          && isOrgMember(orgId);
+        allow delete: if isValidId(userId) && isValidId(orgId) && isOwnerUid(userId);
+      }
+    }
+
+    // Tenant Organization Root
+    match /organizations/{orgId} {
+      function isValidOrganization(data) {
+        return isValidId(data.id)
+          && data.name is string && data.name.size() >= 2 && data.name.size() <= 128
+          && data.slug is string && data.slug.size() >= 2 && data.slug.size() <= 64
+          && data.ownerUid is string && data.ownerUid.size() > 0 && data.ownerUid.size() <= 128
+          && data.planTier in ['starter', 'studio', 'enterprise']
+          && data.billingInterval in ['monthly', 'annual']
+          && data.subscriptionStatus in ['trialing', 'active', 'past_due', 'canceled']
+          && data.createdAt is string && data.createdAt.size() <= 64
+          && (!('seatLimit' in data) || data.seatLimit == null || (data.seatLimit is number && data.seatLimit >= 1))
+          && (!('activeQuotesLimit' in data) || data.activeQuotesLimit == null || (data.activeQuotesLimit is number && data.activeQuotesLimit >= 1))
+          && (!('trialEndsAt' in data) || data.trialEndsAt == null || (data.trialEndsAt is string && data.trialEndsAt.size() <= 64))
+          && (!('currentPeriodEnd' in data) || data.currentPeriodEnd == null || (data.currentPeriodEnd is string && data.currentPeriodEnd.size() <= 64))
+          && (!('cancelAtPeriodEnd' in data) || (data.cancelAtPeriodEnd is bool))
+          && (!('updatedAt' in data) || (data.updatedAt is string && data.updatedAt.size() <= 64));
+      }
+
+      allow get: if isValidId(orgId) && isOrgMember(orgId);
+      allow list: if isSignedIn() && existing().ownerUid == request.auth.uid;
+      allow create: if isValidId(orgId) && isSignedIn()
+        && isValidOrganization(incoming())
+        && incoming().id == orgId
+        && incoming().ownerUid == request.auth.uid
+        && incoming().planTier == 'starter'
+        && incoming().subscriptionStatus == 'trialing'
+        && !('stripeCustomerId' in incoming())
+        && !('stripeSubscriptionId' in incoming());
+      // Clients can update profile metadata only; subscription & billing fields are server-controlled
+      allow update: if isValidId(orgId)
+        && isValidOrganization(incoming())
+        && isOrgAdmin(orgId)
+        && incoming().id == existing().id
+        && incoming().ownerUid == existing().ownerUid
+        && incoming().createdAt == existing().createdAt
+        && incoming().diff(existing()).affectedKeys().hasOnly(['name', 'slug', 'updatedAt']);
+      allow delete: if false;
+
+      // Tenant Members & RBAC Assignments
+      match /members/{memberUid} {
+        function isValidOrgMember(data) {
+          return isValidId(data.uid)
+            && isValidId(data.orgId)
+            && data.orgId == orgId
+            && data.email is string && data.email.size() <= 256
+            && data.role in ['Admin', 'Production Manager', 'Warehouse Lead', 'Lead Engineer', 'Technician', 'Finance & Billing']
+            && data.status in ['Active', 'Suspended', 'Invited']
+            && (!('displayName' in data) || (data.displayName is string && data.displayName.size() <= 128))
+            && (!('photoURL' in data) || (data.photoURL is string && data.photoURL.size() <= 1024))
+            && (!('department' in data) || (data.department is string && data.department.size() <= 128))
+            && (!('phone' in data) || (data.phone is string && data.phone.size() <= 64))
+            && (!('inviteId' in data) || (data.inviteId is string && data.inviteId.size() <= 128))
+            && (!('createdAt' in data) || (data.createdAt is string && data.createdAt.size() <= 64));
+        }
+
+        allow get: if isValidId(orgId) && isValidId(memberUid)
+          && (isOrgMember(orgId) || isOwnerUid(memberUid));
+        allow list: if isValidId(orgId) && isOrgMember(orgId);
+        allow create: if isValidId(orgId) && isValidId(memberUid)
+          && isValidOrgMember(incoming())
+          && incoming().uid == memberUid
+          && (
+            (isOrgOwner(orgId) && isOwnerUid(memberUid) && incoming().role == 'Admin' && incoming().status == 'Active') ||
+            isOrgAdmin(orgId) ||
+            (
+              isOwnerUid(memberUid)
+              && incoming().status == 'Active'
+              && ('inviteId' in incoming())
+              && isValidId(incoming().inviteId)
+              && exists(/databases/$(database)/documents/organizations/$(orgId)/invites/$(incoming().inviteId))
+              && get(/databases/$(database)/documents/organizations/$(orgId)/invites/$(incoming().inviteId)).data.status == 'Invited'
+              && get(/databases/$(database)/documents/organizations/$(orgId)/invites/$(incoming().inviteId)).data.role == incoming().role
+            )
+          );
+        allow update: if isValidId(orgId) && isValidId(memberUid)
+          && isValidOrgMember(incoming())
+          && incoming().uid == existing().uid
+          && incoming().orgId == existing().orgId
+          && (
+            isOrgAdmin(orgId) ||
+            (isOwnerUid(memberUid) && incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'photoURL', 'phone', 'department']))
+          );
+        allow delete: if isValidId(orgId) && isValidId(memberUid)
+          && isOrgAdmin(orgId)
+          && memberUid != get(/databases/$(database)/documents/organizations/$(orgId)).data.ownerUid;
+      }
+
+      // Tenant Invitations
+      match /invites/{inviteId} {
+        function isValidInvite(data) {
+          return isValidId(data.id)
+            && isValidId(data.orgId)
+            && data.orgId == orgId
+            && data.email is string && data.email.size() > 0 && data.email.size() <= 256
+            && data.role in ['Admin', 'Production Manager', 'Warehouse Lead', 'Lead Engineer', 'Technician', 'Finance & Billing']
+            && data.status in ['Invited', 'Accepted', 'Revoked']
+            && data.invitedByUid is string && data.invitedByUid.size() <= 128
+            && data.createdAt is string && data.createdAt.size() <= 64
+            && (!('orgName' in data) || (data.orgName is string && data.orgName.size() <= 128))
+            && (!('displayName' in data) || (data.displayName is string && data.displayName.size() <= 128))
+            && (!('acceptedByUid' in data) || (data.acceptedByUid is string && data.acceptedByUid.size() <= 128))
+            && (!('acceptedAt' in data) || (data.acceptedAt is string && data.acceptedAt.size() <= 64));
+        }
+
+        allow get: if isValidId(orgId) && isValidId(inviteId) && (
+          isOrgAdmin(orgId) ||
+          (isSignedIn() && request.auth.token.email_verified == true && existing().email == request.auth.token.email)
+        );
+        allow list: if isValidId(orgId) && isOrgAdmin(orgId);
+        allow create: if isValidId(orgId) && isValidId(inviteId)
+          && isValidInvite(incoming())
+          && isOrgAdmin(orgId)
+          && incoming().id == inviteId
+          && incoming().invitedByUid == request.auth.uid
+          && incoming().status == 'Invited';
+        allow update: if isValidId(orgId) && isValidId(inviteId)
+          && isValidInvite(incoming())
+          && incoming().id == existing().id
+          && incoming().orgId == existing().orgId
+          && incoming().role == existing().role
+          && (
+            isOrgAdmin(orgId) ||
+            (
+              isSignedIn()
+              && existing().status == 'Invited'
+              && incoming().status == 'Accepted'
+              && incoming().acceptedByUid == request.auth.uid
+              && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'acceptedByUid', 'acceptedAt'])
+            )
+          );
+        allow delete: if isValidId(orgId) && isValidId(inviteId) && isOrgAdmin(orgId);
+      }
+
+      // Server-Managed Billing Snapshot (Client Read-Only)
+      match /billing/{docId} {
+        allow get: if isValidId(orgId) && isValidId(docId) && isOrgMember(orgId);
+        allow list: if isValidId(orgId) && isOrgMember(orgId);
+        allow write: if false;
+      }
+
+      // Tenant Inventory Collection
+      match /inventory/{itemId} {
+        function isValidInventory(data) {
+          return data.sku is string && data.sku.size() <= 64
+            && data.name is string && data.name.size() <= 256
+            && data.category is string && data.category.size() <= 64
+            && data.totalQuantity is number && data.totalQuantity >= 0
+            && data.availableQuantity is number && data.availableQuantity >= 0
+            && data.dayRate is number && data.dayRate >= 0;
+        }
+
+        allow get: if isValidId(orgId) && isValidId(itemId) && isOrgMember(orgId);
+        allow list: if isValidId(orgId) && isOrgMember(orgId);
+        allow create: if isValidId(orgId) && isValidId(itemId)
+          && isValidInventory(incoming())
+          && isOrgRole(orgId, ['Admin', 'Production Manager', 'Warehouse Lead', 'Lead Engineer']);
+        allow update: if isValidId(orgId) && isValidId(itemId)
+          && isValidInventory(incoming())
+          && isOrgRole(orgId, ['Admin', 'Production Manager', 'Warehouse Lead', 'Lead Engineer']);
+        allow delete: if isValidId(orgId) && isValidId(itemId)
+          && isOrgRole(orgId, ['Admin', 'Warehouse Lead']);
+      }
+
+      // Tenant Staff Roster
+      match /staff/{staffId} {
+        function isValidStaff(data) {
+          return data.name is string && data.name.size() <= 128
+            && data.role is string && data.role.size() <= 128
+            && data.dayRate is number && data.dayRate >= 0
+            && data.hourlyRate is number && data.hourlyRate >= 0;
+        }
+
+        allow get: if isValidId(orgId) && isValidId(staffId) && isOrgMember(orgId);
+        allow list: if isValidId(orgId) && isOrgMember(orgId);
+        allow create: if isValidId(orgId) && isValidId(staffId)
+          && isValidStaff(incoming())
+          && isOrgRole(orgId, ['Admin', 'Production Manager', 'Warehouse Lead']);
+        allow update: if isValidId(orgId) && isValidId(staffId)
+          && isValidStaff(incoming())
+          && isOrgRole(orgId, ['Admin', 'Production Manager', 'Warehouse Lead']);
+        allow delete: if isValidId(orgId) && isValidId(staffId)
+          && isOrgRole(orgId, ['Admin', 'Production Manager']);
+      }
+
+      // Tenant Quotes & Booked Events
+      match /quotes/{quoteId} {
+        function isValidQuote(data) {
+          return data.quoteNumber is string && data.quoteNumber.size() <= 64
+            && data.eventName is string && data.eventName.size() <= 256
+            && data.venueName is string && data.venueName.size() <= 256
+            && data.totalAmount is number && data.totalAmount >= 0
+            && data.status is string && data.status.size() <= 32
+            && (!('projectCode' in data) || (data.projectCode is string && data.projectCode.size() <= 64))
+            && (!('clientPortalNotes' in data) || (data.clientPortalNotes is string && data.clientPortalNotes.size() <= 2048))
+            && (!('clientLineApprovalsUpdatedAt' in data) || (data.clientLineApprovalsUpdatedAt is string && data.clientLineApprovalsUpdatedAt.size() <= 64))
+            && (!('rentalAgreementText' in data) || (data.rentalAgreementText is string && data.rentalAgreementText.size() <= 60000))
+            && (!('rentalAgreementGeneratedAt' in data) || (data.rentalAgreementGeneratedAt is string && data.rentalAgreementGeneratedAt.size() <= 64))
+            && (!('conferenceSessions' in data) || (data.conferenceSessions is list && data.conferenceSessions.size() <= 200))
+            && (!('termsAndCancellationPolicy' in data) || (data.termsAndCancellationPolicy is map))
+            && (!('eventZipCode' in data) || (data.eventZipCode is string && data.eventZipCode.size() <= 20))
+            && (!('taxJurisdiction' in data) || (data.taxJurisdiction is map))
+            && (!('laborBillingMode' in data) || (data.laborBillingMode is string && data.laborBillingMode.size() <= 32))
+            && (!('standaloneLaborMarkupPercent' in data) || (data.standaloneLaborMarkupPercent is number && data.standaloneLaborMarkupPercent >= 0 && data.standaloneLaborMarkupPercent <= 500))
+            && (!('laborEmployerBurdenAmount' in data) || (data.laborEmployerBurdenAmount is number && data.laborEmployerBurdenAmount >= 0))
+            && (!('laborEmployeeWithholdingAmount' in data) || (data.laborEmployeeWithholdingAmount is number && data.laborEmployeeWithholdingAmount >= 0))
+            && (!('payrollTaxSnapshot' in data) || (data.payrollTaxSnapshot is map))
+            && (!('activeApprovalLink' in data) || (
+              data.activeApprovalLink is map
+              && data.activeApprovalLink.linkId is string && data.activeApprovalLink.linkId.size() > 0 && data.activeApprovalLink.linkId.size() <= 128
+              && data.activeApprovalLink.tokenHash is string && data.activeApprovalLink.tokenHash.size() == 64
+              && data.activeApprovalLink.expiresAt is string && data.activeApprovalLink.expiresAt.size() <= 64
+              && data.activeApprovalLink.readOnly == true
+              && data.activeApprovalLink.revoked is bool
+            ))
+            && (!('contractSignature' in data) || (
+              data.contractSignature is map
+              && data.contractSignature.signerName is string && data.contractSignature.signerName.size() > 0 && data.contractSignature.signerName.size() <= 128
+              && data.contractSignature.signerEmail is string && data.contractSignature.signerEmail.size() > 0 && data.contractSignature.signerEmail.size() <= 256
+              && data.contractSignature.signedAt is string && data.contractSignature.signedAt.size() <= 64
+              && data.contractSignature.agreementAccepted == true
+              && (!('contractHash' in data.contractSignature) || (data.contractSignature.contractHash is string && data.contractSignature.contractHash.size() <= 128))
+              && (!('signatureDataUrl' in data.contractSignature) || (data.contractSignature.signatureDataUrl is string && data.contractSignature.signatureDataUrl.size() <= 250000))
+            ));
+        }
+
+        allow get: if isValidId(orgId) && isValidId(quoteId) && isOrgMember(orgId);
+        allow list: if isValidId(orgId) && isOrgMember(orgId);
+        allow create: if isValidId(orgId) && isValidId(quoteId)
+          && isValidQuote(incoming())
+          && isOrgRole(orgId, ['Admin', 'Production Manager', 'Lead Engineer', 'Finance & Billing']);
+        allow update: if isValidId(orgId) && isValidId(quoteId)
+          && isValidQuote(incoming())
+          && (
+            isOrgRole(orgId, ['Admin', 'Production Manager', 'Lead Engineer', 'Finance & Billing']) ||
+            (isOrgRole(orgId, ['Warehouse Lead']) && incoming().diff(existing()).affectedKeys().hasOnly(['pulledGearStatus']))
+          );
+        allow delete: if isValidId(orgId) && isValidId(quoteId)
+          && isOrgRole(orgId, ['Admin', 'Production Manager']);
+      }
+
+      // Tenant Labor Shifts
+      match /shifts/{shiftId} {
+        function isValidShift(data) {
+          return data.eventName is string && data.eventName.size() <= 256
+            && data.staffName is string && data.staffName.size() <= 128
+            && data.role is string && data.role.size() <= 128
+            && data.date is string && data.date.size() <= 64
+            && data.startTime is string && data.startTime.size() <= 32
+            && data.endTime is string && data.endTime.size() <= 32
+            && data.rate is number && data.rate >= 0
+            && data.hours is number && data.hours >= 0
+            && data.status is string && data.status.size() <= 32;
+        }
+
+        allow get: if isValidId(orgId) && isValidId(shiftId) && isOrgMember(orgId);
+        allow list: if isValidId(orgId) && isOrgMember(orgId);
+        allow create: if isValidId(orgId) && isValidId(shiftId)
+          && isValidShift(incoming())
+          && isOrgRole(orgId, ['Admin', 'Production Manager', 'Warehouse Lead', 'Lead Engineer']);
+        allow update: if isValidId(orgId) && isValidId(shiftId)
+          && isValidShift(incoming())
+          && (
+            isOrgRole(orgId, ['Admin', 'Production Manager', 'Warehouse Lead', 'Lead Engineer']) ||
+            (isOrgMember(orgId) && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'notes', 'lastNotifiedStatus', 'lastNotifiedAt']))
+          );
+        allow delete: if isValidId(orgId) && isValidId(shiftId)
+          && isOrgRole(orgId, ['Admin', 'Production Manager']);
+      }
+
+      // Tenant Invoices
+      match /invoices/{invoiceId} {
+        function isValidInvoice(data) {
+          return data.invoiceNumber is string && data.invoiceNumber.size() <= 64
+            && data.eventName is string && data.eventName.size() <= 256
+            && data.issueDate is string && data.issueDate.size() <= 64
+            && data.dueDate is string && data.dueDate.size() <= 64
+            && data.totalAmount is number && data.totalAmount >= 0
+            && data.paidAmount is number && data.paidAmount >= 0
+            && data.balanceDue is number
+            && data.paymentStatus is string && data.paymentStatus.size() <= 32;
+        }
+
+        allow get: if isValidId(orgId) && isValidId(invoiceId) && isOrgMember(orgId);
+        allow list: if isValidId(orgId) && isOrgMember(orgId);
+        allow create: if isValidId(orgId) && isValidId(invoiceId)
+          && isValidInvoice(incoming())
+          && isOrgRole(orgId, ['Admin', 'Production Manager', 'Finance & Billing']);
+        allow update: if isValidId(orgId) && isValidId(invoiceId)
+          && isValidInvoice(incoming())
+          && isOrgRole(orgId, ['Admin', 'Production Manager', 'Finance & Billing']);
+        allow delete: if isValidId(orgId) && isValidId(invoiceId) && isOrgAdmin(orgId);
+      }
+
+      // Tenant Clients Directory
+      match /clients/{clientId} {
+        function isValidClient(data) {
+          return data.name is string && data.name.size() <= 128
+            && data.email is string && data.email.size() <= 256
+            && data.billingTerms is string && data.billingTerms.size() <= 64;
+        }
+
+        allow get: if isValidId(orgId) && isValidId(clientId) && isOrgMember(orgId);
+        allow list: if isValidId(orgId) && isOrgMember(orgId);
+        allow create: if isValidId(orgId) && isValidId(clientId)
+          && isValidClient(incoming())
+          && isOrgRole(orgId, ['Admin', 'Production Manager', 'Finance & Billing']);
+        allow update: if isValidId(orgId) && isValidId(clientId)
+          && isValidClient(incoming())
+          && isOrgRole(orgId, ['Admin', 'Production Manager', 'Finance & Billing']);
+        allow delete: if isValidId(orgId) && isValidId(clientId)
+          && isOrgRole(orgId, ['Admin', 'Production Manager']);
+      }
+
+      // Tenant Maintenance Records
+      match /maintenance/{recordId} {
+        function isValidMaintenance(data) {
+          return data.inventoryItemId is string && data.inventoryItemId.size() <= 128
+            && data.inventoryItemName is string && data.inventoryItemName.size() <= 256
+            && data.sku is string && data.sku.size() <= 64
+            && data.dateLogged is string && data.dateLogged.size() <= 64
+            && data.type is string && data.type.size() <= 128
+            && data.status is string && data.status.size() <= 64
+            && data.issueDescription is string && data.issueDescription.size() <= 2048;
+        }
+
+        allow get: if isValidId(orgId) && isValidId(recordId) && isOrgMember(orgId);
+        allow list: if isValidId(orgId) && isOrgMember(orgId);
+        allow create: if isValidId(orgId) && isValidId(recordId)
+          && isValidMaintenance(incoming())
+          && isOrgRole(orgId, ['Admin', 'Production Manager', 'Warehouse Lead', 'Lead Engineer', 'Technician']);
+        allow update: if isValidId(orgId) && isValidId(recordId)
+          && isValidMaintenance(incoming())
+          && isOrgRole(orgId, ['Admin', 'Production Manager', 'Warehouse Lead', 'Lead Engineer']);
+        allow delete: if isValidId(orgId) && isValidId(recordId)
+          && isOrgRole(orgId, ['Admin', 'Warehouse Lead']);
+      }
+
+      // Tenant Company Settings & White-Label Branding
+      match /settings/{settingsId} {
+        function isValidSettings(data) {
+          return data.companyName is string && data.companyName.size() <= 128
+            && data.defaultTaxRate is number
+            && data.defaultDamageWaiver is number
+            && data.currencySymbol is string && data.currencySymbol.size() <= 8
+            && (!('payrollTaxConfig' in data) || (data.payrollTaxConfig is map));
+        }
+
+        allow get: if isValidId(orgId) && isValidId(settingsId) && isOrgMember(orgId);
+        allow list: if isValidId(orgId) && isOrgMember(orgId);
+        allow create: if isValidId(orgId) && isValidId(settingsId)
+          && isValidSettings(incoming())
+          && isOrgAdmin(orgId);
+        allow update: if isValidId(orgId) && isValidId(settingsId)
+          && isValidSettings(incoming())
+          && isOrgAdmin(orgId);
+        allow delete: if false;
+      }
+
+      // Tenant Audit Logs (Immutable updates)
+      match /audit_logs/{logId} {
+        function isValidAuditLog(data) {
+          return data.id is string && data.id.size() <= 128
+            && data.timestamp is string && data.timestamp.size() <= 64
+            && data.entityType is string && data.entityType.size() <= 32
+            && data.entityId is string && data.entityId.size() <= 128
+            && data.action is string && data.action.size() <= 64
+            && data.summary is string && data.summary.size() <= 2048;
+        }
+
+        allow get: if isValidId(orgId) && isValidId(logId) && isOrgMember(orgId);
+        allow list: if isValidId(orgId) && isOrgMember(orgId);
+        allow create: if isValidId(orgId) && isValidId(logId)
+          && isValidAuditLog(incoming())
+          && isOrgMember(orgId);
+        allow update: if false;
+        allow delete: if isValidId(orgId) && isValidId(logId) && isOrgAdmin(orgId);
+      }
+
+      // Tenant Chat Sessions
+      match /chat_sessions/{sessionId} {
+        function isValidChatSession(data) {
+          return data.id is string && data.id.size() <= 128
+            && data.title is string && data.title.size() <= 256
+            && data.model is string && data.model.size() <= 64
+            && data.messages is list;
+        }
+
+        allow get: if isValidId(orgId) && isValidId(sessionId) && isOrgMember(orgId);
+        allow list: if isValidId(orgId) && isOrgMember(orgId);
+        allow create: if isValidId(orgId) && isValidId(sessionId)
+          && isValidChatSession(incoming())
+          && isOrgMember(orgId);
+        allow update: if isValidId(orgId) && isValidId(sessionId)
+          && isValidChatSession(incoming())
+          && isOrgMember(orgId);
+        allow delete: if isValidId(orgId) && isValidId(sessionId) && isOrgMember(orgId);
+      }
+
+      // Tenant Draw.io Diagrams
+      match /diagrams/{diagramId} {
+        function isValidDiagram(data) {
+          return data.id is string && data.id.size() <= 128
+            && data.title is string && data.title.size() <= 256
+            && data.category is string && data.category.size() <= 64
+            && data.xml is string;
+        }
+
+        allow get: if isValidId(orgId) && isValidId(diagramId) && isOrgMember(orgId);
+        allow list: if isValidId(orgId) && isOrgMember(orgId);
+        allow create: if isValidId(orgId) && isValidId(diagramId)
+          && isValidDiagram(incoming())
+          && isOrgMember(orgId);
+        allow update: if isValidId(orgId) && isValidId(diagramId)
+          && isValidDiagram(incoming())
+          && isOrgMember(orgId);
+        allow delete: if isValidId(orgId) && isValidId(diagramId)
+          && isOrgRole(orgId, ['Admin', 'Production Manager', 'Lead Engineer']);
+      }
+
+      // Tenant Technician Applications
+      match /applications/{applicationId} {
+        function isValidApplication(data) {
+          return data.id is string && data.id.size() > 0 && data.id.size() <= 128
+            && data.fullName is string && data.fullName.size() > 0 && data.fullName.size() <= 128
+            && data.email is string && data.email.size() > 0 && data.email.size() <= 256
+            && data.primaryRole is string && data.primaryRole.size() <= 128
+            && data.status is string && data.status.size() <= 64
+            && data.requestedDayRate is number && data.requestedDayRate >= 0;
+        }
+
+        allow get: if isValidId(orgId) && isValidId(applicationId) && isOrgMember(orgId);
+        allow list: if isValidId(orgId) && isOrgMember(orgId);
+        allow create: if isValidId(orgId) && isValidId(applicationId)
+          && isValidApplication(incoming())
+          && isOrgMember(orgId);
+        allow update: if isValidId(orgId) && isValidId(applicationId)
+          && isValidApplication(incoming())
+          && isOrgRole(orgId, ['Admin', 'Production Manager']);
+        allow delete: if isValidId(orgId) && isValidId(applicationId)
+          && isOrgAdmin(orgId);
+      }
+
+      // Tenant ADI Procurement Requests
+      match /procurement_requests/{requestId} {
+        function isValidProcurement(data) {
+          return data.id is string && data.id.size() > 0 && data.id.size() <= 128
+            && data.adiPartNumber is string && data.adiPartNumber.size() > 0 && data.adiPartNumber.size() <= 128
+            && data.productName is string && data.productName.size() > 0 && data.productName.size() <= 256
+            && data.category is string && data.category.size() <= 64
+            && data.quantity is number && data.quantity > 0
+            && data.unitCost is number && data.unitCost >= 0
+            && data.estimatedTotal is number && data.estimatedTotal >= 0
+            && data.status is string && data.status.size() <= 32
+            && data.createdAt is string && data.createdAt.size() <= 64;
+        }
+
+        allow get: if isValidId(orgId) && isValidId(requestId) && isOrgMember(orgId);
+        allow list: if isValidId(orgId) && isOrgMember(orgId);
+        allow create: if isValidId(orgId) && isValidId(requestId)
+          && isValidProcurement(incoming())
+          && isOrgRole(orgId, ['Admin', 'Production Manager', 'Warehouse Lead', 'Lead Engineer']);
+        allow update: if isValidId(orgId) && isValidId(requestId)
+          && isValidProcurement(incoming())
+          && isOrgRole(orgId, ['Admin', 'Production Manager', 'Warehouse Lead', 'Lead Engineer', 'Finance & Billing']);
+        allow delete: if isValidId(orgId) && isValidId(requestId)
+          && isOrgRole(orgId, ['Admin', 'Warehouse Lead']);
+      }
+
+      // Tenant Crew Notifications
+      match /crew_notifications/{notificationId} {
+        function isValidCrewNotification(data) {
+          return data.id is string && data.id.size() > 0 && data.id.size() <= 128
+            && data.shiftId is string && data.shiftId.size() > 0 && data.shiftId.size() <= 128
+            && data.staffId is string && data.staffId.size() > 0 && data.staffId.size() <= 128
+            && data.staffName is string && data.staffName.size() > 0 && data.staffName.size() <= 128
+            && data.eventName is string && data.eventName.size() > 0 && data.eventName.size() <= 256
+            && data.newStatus in ['Draft', 'Offered', 'Confirmed', 'Completed', 'Declined']
+            && data.channel in ['push', 'email', 'both']
+            && data.status in ['Delivered', 'Email Sent', 'Unread', 'Acknowledged', 'Failed']
+            && data.emailSent is bool
+            && data.pushDispatched is bool
+            && data.title is string && data.title.size() > 0 && data.title.size() <= 256
+            && data.message is string && data.message.size() > 0 && data.message.size() <= 2048
+            && data.createdAt is string && data.createdAt.size() <= 64;
+        }
+
+        allow get: if isValidId(orgId) && isValidId(notificationId) && isOrgMember(orgId);
+        allow list: if isValidId(orgId) && isOrgMember(orgId);
+        allow create: if isValidId(orgId) && isValidId(notificationId)
+          && isValidCrewNotification(incoming())
+          && isOrgMember(orgId);
+        allow update: if isValidId(orgId) && isValidId(notificationId)
+          && isValidCrewNotification(incoming())
+          && isOrgMember(orgId);
+        allow delete: if isValidId(orgId) && isValidId(notificationId)
+          && isOrgRole(orgId, ['Admin', 'Production Manager']);
+      }
+
+      // Tenant Client Approval Links
+      match /client_approval_links/{linkId} {
+        function isValidApprovalLink(data) {
+          return data.keys().hasAll([
+              'id', 'quoteId', 'quoteNumber', 'tokenHash', 'tokenHint',
+              'issuedAt', 'expiresAt', 'ttlHours', 'readOnly', 'revoked', 'createdBy'
+            ])
+            && data.keys().hasOnly([
+              'id', 'quoteId', 'quoteNumber', 'eventName', 'clientCompany',
+              'recipientEmail', 'tokenHash', 'tokenHint', 'issuedAt', 'expiresAt',
+              'ttlHours', 'readOnly', 'revoked', 'revokedAt',
+              'signedAt', 'signedByName', 'signedByEmail', 'createdBy'
+            ])
+            && isValidId(data.id)
+            && isValidId(data.quoteId)
+            && data.quoteNumber is string && data.quoteNumber.size() > 0 && data.quoteNumber.size() <= 64
+            && (!('eventName' in data) || (data.eventName is string && data.eventName.size() <= 256))
+            && (!('clientCompany' in data) || (data.clientCompany is string && data.clientCompany.size() <= 128))
+            && (!('recipientEmail' in data) || (data.recipientEmail is string && data.recipientEmail.size() <= 256))
+            && data.tokenHash is string && data.tokenHash.size() == 64
+            && data.tokenHint is string && data.tokenHint.size() > 0 && data.tokenHint.size() <= 32
+            && data.issuedAt is string && data.issuedAt.size() > 0 && data.issuedAt.size() <= 64
+            && data.expiresAt is string && data.expiresAt.size() > 0 && data.expiresAt.size() <= 64
+            && data.ttlHours is number && data.ttlHours >= 1 && data.ttlHours <= 720
+            && data.readOnly == true
+            && data.revoked is bool
+            && (!('revokedAt' in data) || (data.revokedAt is string && data.revokedAt.size() <= 64))
+            && (!('signedAt' in data) || (data.signedAt is string && data.signedAt.size() <= 64))
+            && (!('signedByName' in data) || (data.signedByName is string && data.signedByName.size() <= 128))
+            && (!('signedByEmail' in data) || (data.signedByEmail is string && data.signedByEmail.size() <= 256))
+            && data.createdBy is string && data.createdBy.size() > 0 && data.createdBy.size() <= 128;
+        }
+
+        allow get: if isValidId(orgId) && isValidId(linkId) && isOrgMember(orgId);
+        allow list: if isValidId(orgId) && isOrgMember(orgId);
+        allow create: if isValidId(orgId) && isValidId(linkId)
+          && isValidApprovalLink(incoming())
+          && isOrgRole(orgId, ['Admin', 'Production Manager', 'Finance & Billing'])
+          && incoming().id == linkId
+          && incoming().revoked == false;
+        allow update: if isValidId(orgId) && isValidId(linkId)
+          && isValidApprovalLink(incoming())
+          && isOrgRole(orgId, ['Admin', 'Production Manager', 'Finance & Billing'])
+          && incoming().id == existing().id
+          && incoming().quoteId == existing().quoteId
+          && incoming().tokenHash == existing().tokenHash
+          && incoming().issuedAt == existing().issuedAt
+          && incoming().expiresAt == existing().expiresAt
+          && incoming().readOnly == true
+          && incoming().diff(existing()).affectedKeys().hasOnly([
+            'revoked', 'revokedAt', 'signedAt', 'signedByName', 'signedByEmail'
+          ]);
+        allow delete: if isValidId(orgId) && isValidId(linkId)
+          && isOrgRole(orgId, ['Admin', 'Production Manager']);
+      }
+    }
+
+    // Token-Hashed Public Client Approval Portal (Single-document lookup only; no listing)
+    match /public_approvals/{tokenHash} {
+      function isValidTokenHash(hash) {
+        return hash is string && hash.size() == 64 && hash.matches('^[a-f0-9]{64}$');
+      }
+
+      function isValidPublicApproval(data) {
+        return isValidTokenHash(data.tokenHash)
+          && isValidId(data.orgId)
+          && isValidId(data.quoteId)
+          && data.expiresAt is string && data.expiresAt.size() <= 64
+          && data.revoked is bool
+          && data.quoteSnapshot is map
+          && (!('companyName' in data) || (data.companyName is string && data.companyName.size() <= 128))
+          && (!('companyEmail' in data) || (data.companyEmail is string && data.companyEmail.size() <= 256))
+          && (!('companyPhone' in data) || (data.companyPhone is string && data.companyPhone.size() <= 64))
+          && (!('signedAt' in data) || (data.signedAt is string && data.signedAt.size() <= 64))
+          && (!('clientPortalNotes' in data) || (data.clientPortalNotes is string && data.clientPortalNotes.size() <= 2048))
+          && (!('clientLineApprovalsUpdatedAt' in data) || (data.clientLineApprovalsUpdatedAt is string && data.clientLineApprovalsUpdatedAt.size() <= 64))
+          && (!('contractSignature' in data) || (
+            data.contractSignature is map
+            && data.contractSignature.signerName is string && data.contractSignature.signerName.size() > 0 && data.contractSignature.signerName.size() <= 128
+            && data.contractSignature.signerEmail is string && data.contractSignature.signerEmail.size() > 0 && data.contractSignature.signerEmail.size() <= 256
+            && data.contractSignature.signedAt is string && data.contractSignature.signedAt.size() <= 64
+            && data.contractSignature.agreementAccepted == true
+          ));
+      }
+
+      allow get: if isValidTokenHash(tokenHash);
+      allow list: if false;
+      allow create: if isValidTokenHash(tokenHash)
+        && isValidPublicApproval(incoming())
+        && incoming().tokenHash == tokenHash
+        && incoming().revoked == false
+        && isOrgRole(incoming().orgId, ['Admin', 'Production Manager', 'Finance & Billing']);
+      allow update: if isValidTokenHash(tokenHash)
+        && isValidPublicApproval(incoming())
+        && incoming().tokenHash == existing().tokenHash
+        && incoming().orgId == existing().orgId
+        && incoming().quoteId == existing().quoteId
+        && (
+          isOrgRole(existing().orgId, ['Admin', 'Production Manager', 'Finance & Billing']) ||
+          (
+            existing().revoked == false
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'quoteSnapshot', 'signedAt', 'contractSignature', 'clientPortalNotes', 'clientLineApprovalsUpdatedAt'
+            ])
+          )
+        );
+      allow delete: if isValidTokenHash(tokenHash)
+        && isOrgRole(existing().orgId, ['Admin', 'Production Manager']);
+    }
+
+    // Connection Health Check Document (Read-Only)
+    match /test/{testId} {
+      allow get: if testId == 'connection';
+      allow list, write: if false;
+    }
+  }
+}

@@ -1,0 +1,610 @@
+{
+  "entities": {
+    "organization": {
+      "title": "Tenant Organization",
+      "description": "Independent AV production company workspace with SaaS subscription metadata",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128 },
+        "name": { "type": "string", "maxLength": 128 },
+        "slug": { "type": "string", "maxLength": 64 },
+        "ownerUid": { "type": "string", "maxLength": 128 },
+        "planTier": { "type": "string", "enum": ["starter", "studio", "enterprise"] },
+        "billingInterval": { "type": "string", "enum": ["monthly", "annual"] },
+        "subscriptionStatus": { "type": "string", "enum": ["trialing", "active", "past_due", "canceled"] },
+        "seatLimit": { "type": "number" },
+        "activeQuotesLimit": { "type": "number" },
+        "trialEndsAt": { "type": "string", "maxLength": 64 },
+        "currentPeriodEnd": { "type": "string", "maxLength": 64 },
+        "cancelAtPeriodEnd": { "type": "boolean" },
+        "createdAt": { "type": "string", "maxLength": 64 },
+        "updatedAt": { "type": "string", "maxLength": 64 }
+      },
+      "required": ["id", "name", "slug", "ownerUid", "planTier", "subscriptionStatus", "createdAt"]
+    },
+    "organizationMember": {
+      "title": "Organization Member",
+      "description": "Authenticated user membership and role within a tenant organization",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "maxLength": 128 },
+        "orgId": { "type": "string", "maxLength": 128 },
+        "email": { "type": "string", "maxLength": 256 },
+        "displayName": { "type": "string", "maxLength": 128 },
+        "photoURL": { "type": "string", "maxLength": 1024 },
+        "role": { "type": "string", "enum": ["Admin", "Production Manager", "Warehouse Lead", "Lead Engineer", "Technician", "Finance & Billing"] },
+        "department": { "type": "string", "maxLength": 128 },
+        "phone": { "type": "string", "maxLength": 64 },
+        "status": { "type": "string", "enum": ["Active", "Suspended", "Invited"] },
+        "inviteId": { "type": "string", "maxLength": 128 },
+        "createdAt": { "type": "string", "maxLength": 64 }
+      },
+      "required": ["uid", "orgId", "email", "role", "status"]
+    },
+    "organizationInvite": {
+      "title": "Organization Invite",
+      "description": "Pending team invitation issued by a workspace Admin",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128 },
+        "orgId": { "type": "string", "maxLength": 128 },
+        "orgName": { "type": "string", "maxLength": 128 },
+        "email": { "type": "string", "maxLength": 256 },
+        "displayName": { "type": "string", "maxLength": 128 },
+        "role": { "type": "string", "enum": ["Admin", "Production Manager", "Warehouse Lead", "Lead Engineer", "Technician", "Finance & Billing"] },
+        "status": { "type": "string", "enum": ["Invited", "Accepted", "Revoked"] },
+        "invitedByUid": { "type": "string", "maxLength": 128 },
+        "acceptedByUid": { "type": "string", "maxLength": 128 },
+        "acceptedAt": { "type": "string", "maxLength": 64 },
+        "createdAt": { "type": "string", "maxLength": 64 }
+      },
+      "required": ["id", "orgId", "email", "role", "status", "invitedByUid", "createdAt"]
+    },
+    "userMembershipIndex": {
+      "title": "User Workspace Membership Index",
+      "description": "User-scoped index listing workspaces accessible to the signed-in user",
+      "type": "object",
+      "properties": {
+        "orgId": { "type": "string", "maxLength": 128 },
+        "orgName": { "type": "string", "maxLength": 128 },
+        "slug": { "type": "string", "maxLength": 64 },
+        "role": { "type": "string", "enum": ["Admin", "Production Manager", "Warehouse Lead", "Lead Engineer", "Technician", "Finance & Billing"] },
+        "joinedAt": { "type": "string", "maxLength": 64 }
+      },
+      "required": ["orgId", "orgName", "role", "joinedAt"]
+    },
+    "billingSnapshot": {
+      "title": "Organization Billing Snapshot",
+      "description": "Server-managed Stripe subscription state synced from Stripe webhooks",
+      "type": "object",
+      "properties": {
+        "planTier": { "type": "string", "enum": ["starter", "studio", "enterprise"] },
+        "billingInterval": { "type": "string", "enum": ["monthly", "annual"] },
+        "subscriptionStatus": { "type": "string", "enum": ["trialing", "active", "past_due", "canceled"] },
+        "seatLimit": { "type": "number" },
+        "activeQuotesLimit": { "type": "number" },
+        "trialEndsAt": { "type": "string", "maxLength": 64 },
+        "currentPeriodEnd": { "type": "string", "maxLength": 64 },
+        "cancelAtPeriodEnd": { "type": "boolean" },
+        "hasStripeCustomer": { "type": "boolean" },
+        "updatedAt": { "type": "string", "maxLength": 64 }
+      },
+      "required": ["planTier", "subscriptionStatus"]
+    },
+    "user": {
+      "title": "User Profile",
+      "description": "Authenticated user account record",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "maxLength": 128 },
+        "email": { "type": "string", "maxLength": 256 },
+        "displayName": { "type": "string", "maxLength": 128 },
+        "photoURL": { "type": "string", "maxLength": 1024 },
+        "activeOrgId": { "type": "string", "maxLength": 128 },
+        "createdAt": { "type": "string", "maxLength": 64 }
+      },
+      "required": ["uid", "email"]
+    },
+    "inventoryItem": {
+      "title": "Inventory Item",
+      "description": "AV equipment asset in tenant rental catalog",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128 },
+        "sku": { "type": "string", "maxLength": 64 },
+        "name": { "type": "string", "maxLength": 256 },
+        "category": { "type": "string", "enum": ["Audio", "Video", "Lighting", "Rigging & Power", "Staging & Truss", "Cables & Comms", "Packages & Bundles"] },
+        "subcategory": { "type": "string", "maxLength": 128 },
+        "model": { "type": "string", "maxLength": 128 },
+        "status": { "type": "string", "enum": ["Available", "In Maintenance", "Decommissioned"] },
+        "totalQuantity": { "type": "number" },
+        "availableQuantity": { "type": "number" },
+        "onRentQuantity": { "type": "number" },
+        "inRepairQuantity": { "type": "number" },
+        "dayRate": { "type": "number" },
+        "weekRate": { "type": "number" },
+        "replacementCost": { "type": "number" },
+        "locationBin": { "type": "string", "maxLength": 128 },
+        "barcode": { "type": "string", "maxLength": 64 },
+        "powerWatts": { "type": "number" },
+        "weightLbs": { "type": "number" },
+        "notes": { "type": "string", "maxLength": 2048 },
+        "lastServiceDate": { "type": "string", "maxLength": 64 },
+        "nextServiceDueDate": { "type": "string", "maxLength": 64 }
+      },
+      "required": ["sku", "name", "category", "totalQuantity", "availableQuantity", "dayRate"]
+    },
+    "clientQuote": {
+      "title": "Client Quote & Production Event",
+      "description": "Tenant AV rental quote, booked show details, gear manifest and labor crew",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128 },
+        "quoteNumber": { "type": "string", "maxLength": 64 },
+        "projectCode": { "type": "string", "maxLength": 64 },
+        "clientId": { "type": "string", "maxLength": 128 },
+        "clientName": { "type": "string", "maxLength": 128 },
+        "clientCompany": { "type": "string", "maxLength": 128 },
+        "clientEmail": { "type": "string", "maxLength": 256 },
+        "clientPhone": { "type": "string", "maxLength": 64 },
+        "eventName": { "type": "string", "maxLength": 256 },
+        "venueName": { "type": "string", "maxLength": 256 },
+        "venueAddress": { "type": "string", "maxLength": 512 },
+        "eventZipCode": { "type": "string", "maxLength": 20 },
+        "taxJurisdiction": { "type": "object" },
+        "loadInDate": { "type": "string", "maxLength": 64 },
+        "showStartDate": { "type": "string", "maxLength": 64 },
+        "showEndDate": { "type": "string", "maxLength": 64 },
+        "strikeDate": { "type": "string", "maxLength": 64 },
+        "equipmentItems": { "type": "array" },
+        "laborItems": { "type": "array" },
+        "conferenceSessions": { "type": "array" },
+        "termsAndCancellationPolicy": { "type": "object" },
+        "logisticsFee": { "type": "number" },
+        "damageWaiverPercent": { "type": "number" },
+        "taxPercent": { "type": "number" },
+        "clientDiscountPercent": { "type": "number" },
+        "equipmentSubtotal": { "type": "number" },
+        "laborSubtotal": { "type": "number" },
+        "damageWaiverAmount": { "type": "number" },
+        "taxAmount": { "type": "number" },
+        "totalAmount": { "type": "number" },
+        "estimatedLaborCost": { "type": "number" },
+        "laborBillingMode": { "type": "string", "enum": ["bundled-with-gear", "labor-only"] },
+        "standaloneLaborMarkupPercent": { "type": "number" },
+        "laborEmployerBurdenAmount": { "type": "number" },
+        "laborEmployeeWithholdingAmount": { "type": "number" },
+        "payrollTaxSnapshot": { "type": "object" },
+        "status": { "type": "string", "enum": ["Draft", "Sent", "Approved", "Declined", "Completed"] },
+        "termsAccepted": { "type": "boolean" },
+        "clientNotes": { "type": "string", "maxLength": 2048 },
+        "internalNotes": { "type": "string", "maxLength": 2048 },
+        "clientPortalNotes": { "type": "string", "maxLength": 2048 },
+        "clientLineApprovalsUpdatedAt": { "type": "string", "maxLength": 64 },
+        "contractSignature": { "type": "object" },
+        "activeApprovalLink": { "type": "object" },
+        "rentalAgreementText": { "type": "string", "maxLength": 60000 },
+        "rentalAgreementGeneratedAt": { "type": "string", "maxLength": 64 },
+        "createdAt": { "type": "string", "maxLength": 64 },
+        "validUntil": { "type": "string", "maxLength": 64 },
+        "convertedToInvoiceId": { "type": "string", "maxLength": 128 },
+        "pulledGearStatus": { "type": "object" },
+        "rfpProposal": { "type": "object" }
+      },
+      "required": ["quoteNumber", "eventName", "venueName", "totalAmount", "status"]
+    },
+    "publicApprovalSnapshot": {
+      "title": "Public Client Approval Snapshot",
+      "description": "Token-hashed read-only client approval snapshot preventing cross-tenant listing",
+      "type": "object",
+      "properties": {
+        "tokenHash": { "type": "string", "maxLength": 64 },
+        "orgId": { "type": "string", "maxLength": 128 },
+        "quoteId": { "type": "string", "maxLength": 128 },
+        "companyName": { "type": "string", "maxLength": 128 },
+        "companyEmail": { "type": "string", "maxLength": 256 },
+        "companyPhone": { "type": "string", "maxLength": 64 },
+        "expiresAt": { "type": "string", "maxLength": 64 },
+        "revoked": { "type": "boolean" },
+        "quoteSnapshot": { "type": "object" },
+        "signedAt": { "type": "string", "maxLength": 64 },
+        "contractSignature": { "type": "object" },
+        "clientPortalNotes": { "type": "string", "maxLength": 2048 },
+        "clientLineApprovalsUpdatedAt": { "type": "string", "maxLength": 64 }
+      },
+      "required": ["tokenHash", "orgId", "quoteId", "expiresAt", "revoked", "quoteSnapshot"]
+    },
+    "laborShift": {
+      "title": "Labor Shift Call",
+      "description": "Crew member dispatched shift call for show, setup or strike",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128 },
+        "quoteId": { "type": "string", "maxLength": 128 },
+        "eventName": { "type": "string", "maxLength": 256 },
+        "staffId": { "type": "string", "maxLength": 128 },
+        "staffName": { "type": "string", "maxLength": 128 },
+        "role": { "type": "string", "maxLength": 128 },
+        "date": { "type": "string", "maxLength": 64 },
+        "startTime": { "type": "string", "maxLength": 32 },
+        "endTime": { "type": "string", "maxLength": 32 },
+        "callType": { "type": "string", "maxLength": 64 },
+        "rateType": { "type": "string", "enum": ["Day Rate", "Hourly"] },
+        "rate": { "type": "number" },
+        "hours": { "type": "number" },
+        "status": { "type": "string", "enum": ["Draft", "Offered", "Confirmed", "Completed", "Declined"] },
+        "venue": { "type": "string", "maxLength": 256 },
+        "notes": { "type": "string", "maxLength": 2048 },
+        "lastNotifiedStatus": { "type": "string", "enum": ["Draft", "Offered", "Confirmed", "Completed", "Declined"] },
+        "lastNotifiedAt": { "type": "string", "maxLength": 64 }
+      },
+      "required": ["eventName", "staffName", "role", "date", "startTime", "endTime", "rate", "hours", "status"]
+    },
+    "invoice": {
+      "title": "Client Invoice",
+      "description": "Billed commercial production invoice and payment tracking",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128 },
+        "invoiceNumber": { "type": "string", "maxLength": 64 },
+        "quoteId": { "type": "string", "maxLength": 128 },
+        "quoteNumber": { "type": "string", "maxLength": 64 },
+        "clientId": { "type": "string", "maxLength": 128 },
+        "clientName": { "type": "string", "maxLength": 128 },
+        "clientCompany": { "type": "string", "maxLength": 128 },
+        "clientEmail": { "type": "string", "maxLength": 256 },
+        "clientPhone": { "type": "string", "maxLength": 64 },
+        "eventName": { "type": "string", "maxLength": 256 },
+        "venueName": { "type": "string", "maxLength": 256 },
+        "issueDate": { "type": "string", "maxLength": 64 },
+        "dueDate": { "type": "string", "maxLength": 64 },
+        "equipmentSubtotal": { "type": "number" },
+        "laborSubtotal": { "type": "number" },
+        "logisticsFee": { "type": "number" },
+        "damageWaiverAmount": { "type": "number" },
+        "taxAmount": { "type": "number" },
+        "totalAmount": { "type": "number" },
+        "paidAmount": { "type": "number" },
+        "balanceDue": { "type": "number" },
+        "paymentStatus": { "type": "string", "enum": ["pending", "partial", "paid", "overdue"] },
+        "paymentTerms": { "type": "string", "maxLength": 64 },
+        "payments": { "type": "array" },
+        "notes": { "type": "string", "maxLength": 2048 }
+      },
+      "required": ["invoiceNumber", "eventName", "issueDate", "dueDate", "totalAmount", "paidAmount", "balanceDue", "paymentStatus"]
+    },
+    "client": {
+      "title": "Client Account",
+      "description": "Production client company and contact profile",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128 },
+        "name": { "type": "string", "maxLength": 128 },
+        "company": { "type": "string", "maxLength": 128 },
+        "email": { "type": "string", "maxLength": 256 },
+        "phone": { "type": "string", "maxLength": 64 },
+        "address": { "type": "string", "maxLength": 512 },
+        "billingTerms": { "type": "string", "enum": ["Due on Receipt", "Net 15", "Net 30", "50% Advance / Net 15", "COD"] },
+        "taxExempt": { "type": "boolean" },
+        "taxExemptNumber": { "type": "string", "maxLength": 64 },
+        "preferences": { "type": "string", "maxLength": 2048 },
+        "notes": { "type": "string", "maxLength": 2048 },
+        "createdAt": { "type": "string", "maxLength": 64 }
+      },
+      "required": ["name", "email", "billingTerms"]
+    },
+    "maintenanceRecord": {
+      "title": "Maintenance Ticket",
+      "description": "Equipment servicing log, repair, and safety inspection",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128 },
+        "inventoryItemId": { "type": "string", "maxLength": 128 },
+        "inventoryItemName": { "type": "string", "maxLength": 256 },
+        "sku": { "type": "string", "maxLength": 64 },
+        "dateLogged": { "type": "string", "maxLength": 64 },
+        "scheduledDate": { "type": "string", "maxLength": 64 },
+        "completedDate": { "type": "string", "maxLength": 64 },
+        "type": { "type": "string", "maxLength": 128 },
+        "status": { "type": "string", "enum": ["Scheduled", "In Progress", "Completed", "Decommissioned"] },
+        "serviceVendor": { "type": "string", "maxLength": 128 },
+        "technician": { "type": "string", "maxLength": 128 },
+        "cost": { "type": "number" },
+        "issueDescription": { "type": "string", "maxLength": 2048 },
+        "resolutionNotes": { "type": "string", "maxLength": 2048 },
+        "nextServiceDueDate": { "type": "string", "maxLength": 64 }
+      },
+      "required": ["inventoryItemId", "inventoryItemName", "sku", "dateLogged", "type", "status", "issueDescription"]
+    },
+    "companySettings": {
+      "title": "Company Profile & Terms",
+      "description": "Tenant AV rental company operational defaults, branding, and terms",
+      "type": "object",
+      "properties": {
+        "companyName": { "type": "string", "maxLength": 128 },
+        "tagline": { "type": "string", "maxLength": 256 },
+        "address": { "type": "string", "maxLength": 512 },
+        "phone": { "type": "string", "maxLength": 64 },
+        "email": { "type": "string", "maxLength": 256 },
+        "website": { "type": "string", "maxLength": 256 },
+        "defaultTaxRate": { "type": "number" },
+        "defaultDamageWaiver": { "type": "number" },
+        "currencySymbol": { "type": "string", "maxLength": 8 },
+        "termsAndConditions": { "type": "string", "maxLength": 10000 },
+        "payrollTaxConfig": { "type": "object" }
+      },
+      "required": ["companyName", "defaultTaxRate", "defaultDamageWaiver", "currencySymbol"]
+    },
+    "staffMember": {
+      "title": "Crew Technician",
+      "description": "Certified AV crew roster technician and operator",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128 },
+        "name": { "type": "string", "maxLength": 128 },
+        "role": { "type": "string", "maxLength": 128 },
+        "email": { "type": "string", "maxLength": 256 },
+        "phone": { "type": "string", "maxLength": 64 },
+        "dayRate": { "type": "number" },
+        "hourlyRate": { "type": "number" },
+        "skills": { "type": "array" },
+        "avatarUrl": { "type": "string", "maxLength": 1024 },
+        "status": { "type": "string", "enum": ["Available", "On Job", "Off Duty"] },
+        "notes": { "type": "string", "maxLength": 2048 }
+      },
+      "required": ["name", "role", "dayRate", "hourlyRate"]
+    },
+    "auditLog": {
+      "title": "Audit Log Entry",
+      "description": "Immutable operational change log tracking modifications to quotes, inventory, and schedules",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128 },
+        "timestamp": { "type": "string", "maxLength": 64 },
+        "entityType": { "type": "string", "enum": ["quote", "inventory", "schedule"] },
+        "entityId": { "type": "string", "maxLength": 128 },
+        "entityName": { "type": "string", "maxLength": 256 },
+        "action": { "type": "string", "maxLength": 64 },
+        "summary": { "type": "string", "maxLength": 2048 },
+        "changes": { "type": "array" },
+        "actor": { "type": "object" },
+        "metadata": { "type": "object" }
+      },
+      "required": ["id", "timestamp", "entityType", "entityId", "action", "summary", "actor"]
+    },
+    "chatSession": {
+      "title": "Gemini Chat Session",
+      "description": "Multi-turn Gemini conversation thread scoped to tenant organization",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128 },
+        "userId": { "type": "string", "maxLength": 128 },
+        "title": { "type": "string", "maxLength": 256 },
+        "model": { "type": "string", "maxLength": 64 },
+        "rolePreset": { "type": "string", "maxLength": 128 },
+        "systemInstruction": { "type": "string", "maxLength": 4096 },
+        "messages": { "type": "array" },
+        "createdAt": { "type": "string", "maxLength": 64 },
+        "updatedAt": { "type": "string", "maxLength": 64 }
+      },
+      "required": ["id", "title", "model", "messages", "createdAt"]
+    },
+    "diagramRecord": {
+      "title": "Draw.io Diagram",
+      "description": "Saved Draw.io AV production diagram, stage plot, or signal flow schematic",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128 },
+        "title": { "type": "string", "maxLength": 256 },
+        "category": { "type": "string", "maxLength": 64 },
+        "linkedQuoteId": { "type": "string", "maxLength": 128 },
+        "linkedQuoteNumber": { "type": "string", "maxLength": 64 },
+        "venueName": { "type": "string", "maxLength": 256 },
+        "xml": { "type": "string", "maxLength": 500000 },
+        "svgDataUrl": { "type": "string", "maxLength": 500000 },
+        "updatedAt": { "type": "string", "maxLength": 64 },
+        "createdAt": { "type": "string", "maxLength": 64 },
+        "createdBy": { "type": "string", "maxLength": 128 }
+      },
+      "required": ["id", "title", "category", "xml", "updatedAt"]
+    },
+    "technicianApplication": {
+      "title": "Technician Application",
+      "description": "Prospective AV crew technician or engineer onboarding application",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128 },
+        "fullName": { "type": "string", "maxLength": 128 },
+        "email": { "type": "string", "maxLength": 256 },
+        "phone": { "type": "string", "maxLength": 64 },
+        "cityState": { "type": "string", "maxLength": 128 },
+        "primaryRole": { "type": "string", "maxLength": 128 },
+        "yearsExperience": { "type": "number" },
+        "requestedDayRate": { "type": "number" },
+        "requestedHourlyRate": { "type": "number" },
+        "certifications": { "type": "array" },
+        "availabilityNotes": { "type": "string", "maxLength": 1024 },
+        "portfolioOrResumeSummary": { "type": "string", "maxLength": 2048 },
+        "status": { "type": "string", "enum": ["Pending Review", "Interview Scheduled", "Approved", "Declined"] },
+        "submittedAt": { "type": "string", "maxLength": 64 },
+        "reviewedAt": { "type": "string", "maxLength": 64 },
+        "reviewedBy": { "type": "string", "maxLength": 128 },
+        "reviewerNotes": { "type": "string", "maxLength": 1024 },
+        "onboardedStaffId": { "type": "string", "maxLength": 128 }
+      },
+      "required": ["id", "fullName", "email", "primaryRole", "requestedDayRate", "status", "submittedAt"]
+    },
+    "procurementRequest": {
+      "title": "ADI Global Procurement Request",
+      "description": "Wholesale equipment sourcing and reorder requisition",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128 },
+        "adiPartNumber": { "type": "string", "maxLength": 128 },
+        "manufacturerSku": { "type": "string", "maxLength": 128 },
+        "productName": { "type": "string", "maxLength": 256 },
+        "brand": { "type": "string", "maxLength": 128 },
+        "category": { "type": "string", "maxLength": 64 },
+        "quantity": { "type": "number" },
+        "unitCost": { "type": "number" },
+        "estimatedTotal": { "type": "number" },
+        "branchLocation": { "type": "string", "maxLength": 128 },
+        "status": { "type": "string", "enum": ["Requested", "Ordered", "Received", "Cancelled"] },
+        "linkedInventoryId": { "type": "string", "maxLength": 128 },
+        "groundingSources": { "type": "array" },
+        "requestedBy": { "type": "string", "maxLength": 128 },
+        "createdAt": { "type": "string", "maxLength": 64 },
+        "updatedAt": { "type": "string", "maxLength": 64 },
+        "notes": { "type": "string", "maxLength": 2048 }
+      },
+      "required": ["id", "adiPartNumber", "productName", "quantity", "unitCost", "estimatedTotal", "status", "createdAt"]
+    },
+    "crewNotification": {
+      "title": "Crew Shift Notification",
+      "description": "Email and push alert sent to an assigned technician on shift status changes",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128 },
+        "shiftId": { "type": "string", "maxLength": 128 },
+        "staffId": { "type": "string", "maxLength": 128 },
+        "staffName": { "type": "string", "maxLength": 128 },
+        "staffEmail": { "type": "string", "maxLength": 256 },
+        "eventName": { "type": "string", "maxLength": 256 },
+        "venue": { "type": "string", "maxLength": 256 },
+        "shiftDate": { "type": "string", "maxLength": 64 },
+        "startTime": { "type": "string", "maxLength": 32 },
+        "endTime": { "type": "string", "maxLength": 32 },
+        "role": { "type": "string", "maxLength": 128 },
+        "previousStatus": { "type": "string", "maxLength": 32 },
+        "newStatus": { "type": "string", "enum": ["Draft", "Offered", "Confirmed", "Completed", "Declined"] },
+        "channel": { "type": "string", "enum": ["push", "email", "both"] },
+        "status": { "type": "string", "enum": ["Delivered", "Email Sent", "Unread", "Acknowledged", "Failed"] },
+        "emailSent": { "type": "boolean" },
+        "pushDispatched": { "type": "boolean" },
+        "gmailMessageId": { "type": "string", "maxLength": 128 },
+        "title": { "type": "string", "maxLength": 256 },
+        "message": { "type": "string", "maxLength": 2048 },
+        "triggeredBy": { "type": "string", "maxLength": 128 },
+        "createdAt": { "type": "string", "maxLength": 64 },
+        "acknowledgedAt": { "type": "string", "maxLength": 64 }
+      },
+      "required": ["id", "shiftId", "staffId", "staffName", "eventName", "newStatus", "channel", "status", "emailSent", "pushDispatched", "title", "message", "createdAt"]
+    },
+    "clientApprovalLink": {
+      "title": "Client Approval Link",
+      "description": "Time-limited, read-only cryptographic link for client review and e-signature",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128 },
+        "quoteId": { "type": "string", "maxLength": 128 },
+        "quoteNumber": { "type": "string", "maxLength": 64 },
+        "eventName": { "type": "string", "maxLength": 256 },
+        "clientCompany": { "type": "string", "maxLength": 128 },
+        "recipientEmail": { "type": "string", "maxLength": 256 },
+        "tokenHash": { "type": "string", "maxLength": 64 },
+        "tokenHint": { "type": "string", "maxLength": 32 },
+        "issuedAt": { "type": "string", "maxLength": 64 },
+        "expiresAt": { "type": "string", "maxLength": 64 },
+        "ttlHours": { "type": "number" },
+        "readOnly": { "type": "boolean" },
+        "revoked": { "type": "boolean" },
+        "revokedAt": { "type": "string", "maxLength": 64 },
+        "signedAt": { "type": "string", "maxLength": 64 },
+        "signedByName": { "type": "string", "maxLength": 128 },
+        "signedByEmail": { "type": "string", "maxLength": 256 },
+        "createdBy": { "type": "string", "maxLength": 128 }
+      },
+      "required": ["id", "quoteId", "quoteNumber", "tokenHash", "tokenHint", "issuedAt", "expiresAt", "ttlHours", "readOnly", "revoked", "createdBy"]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": "user",
+      "description": "Authenticated user profile (strictly private to owner)"
+    },
+    "/users/{userId}/memberships/{orgId}": {
+      "schema": "userMembershipIndex",
+      "description": "User workspace membership directory for tenant switching"
+    },
+    "/organizations/{orgId}": {
+      "schema": "organization",
+      "description": "Tenant organization root metadata and server-synced Stripe status"
+    },
+    "/organizations/{orgId}/members/{memberUid}": {
+      "schema": "organizationMember",
+      "description": "Tenant members and RBAC role assignments"
+    },
+    "/organizations/{orgId}/invites/{inviteId}": {
+      "schema": "organizationInvite",
+      "description": "Pending team member invitations issued by workspace Admins"
+    },
+    "/organizations/{orgId}/billing/{docId}": {
+      "schema": "billingSnapshot",
+      "description": "Server-managed Stripe subscription snapshot (client read-only)"
+    },
+    "/organizations/{orgId}/inventory/{itemId}": {
+      "schema": "inventoryItem",
+      "description": "Tenant-isolated fleet equipment inventory assets"
+    },
+    "/organizations/{orgId}/staff/{staffId}": {
+      "schema": "staffMember",
+      "description": "Tenant-isolated crew roster technicians and engineers"
+    },
+    "/organizations/{orgId}/quotes/{quoteId}": {
+      "schema": "clientQuote",
+      "description": "Tenant-isolated client proposals, event bookings and pull sheets"
+    },
+    "/organizations/{orgId}/shifts/{shiftId}": {
+      "schema": "laborShift",
+      "description": "Tenant-isolated crew member shift dispatch calls"
+    },
+    "/organizations/{orgId}/invoices/{invoiceId}": {
+      "schema": "invoice",
+      "description": "Tenant-isolated client invoices and payment receipts"
+    },
+    "/organizations/{orgId}/clients/{clientId}": {
+      "schema": "client",
+      "description": "Tenant-isolated client directory and technical preferences"
+    },
+    "/organizations/{orgId}/maintenance/{recordId}": {
+      "schema": "maintenanceRecord",
+      "description": "Tenant-isolated equipment maintenance logs and repairs"
+    },
+    "/organizations/{orgId}/settings/{settingsId}": {
+      "schema": "companySettings",
+      "description": "Tenant white-label company profile, branding, and operational defaults"
+    },
+    "/organizations/{orgId}/audit_logs/{logId}": {
+      "schema": "auditLog",
+      "description": "Tenant-isolated immutable operational audit trail"
+    },
+    "/organizations/{orgId}/chat_sessions/{sessionId}": {
+      "schema": "chatSession",
+      "description": "Tenant-isolated multi-turn Gemini conversations"
+    },
+    "/organizations/{orgId}/diagrams/{diagramId}": {
+      "schema": "diagramRecord",
+      "description": "Tenant-isolated Draw.io AV production diagrams and stage plots"
+    },
+    "/organizations/{orgId}/applications/{applicationId}": {
+      "schema": "technicianApplication",
+      "description": "Tenant-isolated technician crew onboarding applications"
+    },
+    "/organizations/{orgId}/procurement_requests/{requestId}": {
+      "schema": "procurementRequest",
+      "description": "Tenant-isolated ADI Global wholesale procurement requisitions"
+    },
+    "/organizations/{orgId}/crew_notifications/{notificationId}": {
+      "schema": "crewNotification",
+      "description": "Tenant-isolated email and push dispatch alerts for technician shift updates"
+    },
+    "/organizations/{orgId}/client_approval_links/{linkId}": {
+      "schema": "clientApprovalLink",
+      "description": "Tenant-isolated client approval link hashes and expiration audit records"
+    },
+    "/public_approvals/{tokenHash}": {
+      "schema": "publicApprovalSnapshot",
+      "description": "Token-hashed read-only client approval snapshot preventing cross-tenant listing"
+    }
+  }
+}
