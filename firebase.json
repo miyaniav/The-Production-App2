@@ -1,5 +1,6 @@
 {
   "hosting": {
+    "target": "stagegrid",
     "public": "dist",
     "ignore": [
       "firebase.json",

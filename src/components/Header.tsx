@@ -30,6 +30,7 @@ import {
   Building2,
   Check,
   CreditCard,
+  BookOpen,
 } from 'lucide-react';
 
 const IS_PROD = import.meta.env.PROD;
@@ -400,6 +401,7 @@ export const Header: React.FC<HeaderProps> = ({
                         { label: 'Admin Roster', path: APP_ROUTES['admin-roster'] },
                         { label: 'Crew Login', path: APP_ROUTES.login },
                         { label: 'Admin Login', path: APP_ROUTES.loginadmin },
+                        { label: 'User & API Docs', path: APP_ROUTES.docs },
                       ].map((link) => (
                         <button
                           key={link.path}
@@ -516,6 +518,17 @@ export const Header: React.FC<HeaderProps> = ({
                 <span className="hidden sm:inline">New Quote</span>
               </button>
             )}
+
+            {/* User & API Docs */}
+            <button
+              type="button"
+              onClick={() => navigateToPath(APP_ROUTES.docs)}
+              title="User Guide & REST API Documentation"
+              className="hidden sm:flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium text-neutral-300 hover:text-white hover:bg-neutral-800 rounded-lg transition-colors cursor-pointer whitespace-nowrap"
+            >
+              <BookOpen className="w-3.5 h-3.5 text-amber-400" />
+              <span>Docs</span>
+            </button>
 
             {/* Company Settings */}
             <button

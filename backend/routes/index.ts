@@ -8,10 +8,12 @@ import { taxRouter } from './tax.ts';
 import { approvalLinksRouter } from './approvalLinks.ts';
 import { billingRouter } from './billing.ts';
 import { orgsRouter } from './orgs.ts';
+import { docsRouter } from './docs.ts';
 
 export const apiRouter = Router();
 
 apiRouter.use('/health', healthRouter);
+apiRouter.use('/docs', docsRouter);
 apiRouter.use('/billing', billingRouter);
 apiRouter.use('/orgs', orgsRouter);
 apiRouter.use('/users', usersRouter);

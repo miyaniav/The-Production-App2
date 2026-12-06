@@ -24,6 +24,7 @@ import { AdminConsolePage } from './components/AdminConsolePage';
 import { ClientPortalPage } from './components/ClientPortalPage';
 import { ClientApprovalPage } from './components/ClientApprovalPage';
 import { OnboardingPage } from './components/OnboardingPage';
+import { DocsHubPage } from './components/DocsHubPage';
 import { Client } from './types';
 import {
   APP_ROUTES,
@@ -316,6 +317,11 @@ const AppRouter: React.FC = () => {
       {currentRoute === 'techs' && !isWaitingForAuthGate && <TechPortalPage />}
       {currentRoute === 'client-portal' && <ClientPortalPage />}
       {currentRoute === 'client-approval' && <ClientApprovalPage />}
+      {(currentRoute === 'docs' ||
+        currentRoute === 'docs-user-guide' ||
+        currentRoute === 'docs-api') && (
+        <DocsHubPage initialMode={currentRoute === 'docs-api' ? 'api' : 'guide'} />
+      )}
       {(currentRoute === 'admin' ||
         currentRoute === 'admin-applications' ||
         currentRoute === 'admin-proposals' ||

@@ -1,26 +1,40 @@
-<div align="center">
-<img width="1200" height="475" alt="GHBanner" src="https://github.com/user-attachments/assets/0aa67016-6eaf-458a-adb2-6e31a0763ed6" />
+# StageGrid AV — Production Rental, Inventory & Crew Operations SaaS
 
-<h1>Built with AI Studio</h1>
+Multi-tenant SaaS platform for live event AV production companies featuring workspace RBAC, QR fleet inventory, AI RFP proposal & contract generation, Draw.io stage plots, Google Workspace integrations, US jurisdictional tax calculations, Stripe recurring billing, and HMAC-signed client approval portals.
 
-<p>The fastest path from prompt to production with Gemini.</p>
+## Documentation Suite
 
-<a href="https://aistudio.google.com/apps">Start building</a>
+- **Interactive In-App Docs Hub**: Visit `/docs` (`/docs/user-guide` or `/docs/api`) directly inside the running app (accessible from headers and sign-in screens)
+- **[User & Operations Guide](docs/USER_GUIDE.md)**: Workspaces, 6-tier RBAC, all 4 portals, inventory QR workflows, quotes/AI proposals, invoicing, Stripe billing & manual DB sync, and integrations
+- **[REST API Reference](docs/API_REFERENCE.md)**: Complete endpoint catalog, Firebase JWT & workspace authorization rules, rate limits, Stripe webhooks, and request/response examples
+- **[OpenAPI 3.1.0 Specification](docs/openapi.json)**: Canonical machine-readable API spec (also served live at `GET /api/docs/openapi.json`)
+- **[Multi-Tenant Deployment Guide](DEPLOYMENT.md)**: Firebase Admin, Stripe CLI/webhook setup, Neon/PostgreSQL, Docker Compose, and Google Cloud Run instructions
 
-</div>
-
-# Run and deploy your AI Studio app
-
-This contains everything you need to run your app locally.
-
-View your app in AI Studio: https://ai.studio/apps/92b46409-945a-4e4d-a5a8-d749eacfc282
+---
 
 ## Run Locally
 
-**Prerequisites:** Node.js
+**Prerequisites:** Node.js 22+
 
 1. Install dependencies:
-   `npm install`
-2. Set the `GEMINI_API_KEY` in [.env.local](.env.local) to your Gemini API key.
-3. Run the app:
-   `npm run dev`
+   ```bash
+   npm install
+   ```
+2. Configure environment variables based on `.env.example` (set `GEMINI_API_KEY`, `STRIPE_SECRET_KEY`, and Firebase credentials in your local secrets environment).
+3. Start the full-stack Vite + Express server on port `3000`:
+   ```bash
+   npm run dev
+   ```
+4. Optional Stripe CLI local forwarding & product provisioning:
+   ```bash
+   npm run stripe:setup-products
+   npm run stripe:listen
+   ```
+
+## Useful Scripts
+
+- `npm run dev` — Start Express API + Vite frontend middleware on port `3000`
+- `npm run build` — Build production client bundle to `dist/`
+- `npm run lint` — TypeScript strict typecheck (`tsc --noEmit`)
+- `npm run db:push` — Push Drizzle ORM PostgreSQL schema
+- `npx eslint -c eslint.rules.config.mjs firestore.rules` — Validate Firestore security rules

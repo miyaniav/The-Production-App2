@@ -6,6 +6,7 @@ import {
   AlertCircle,
   ArrowLeft,
   ArrowRight,
+  BookOpen,
   CheckCircle2,
   Crown,
   KeyRound,
@@ -172,8 +173,16 @@ export const LoginPage: React.FC<LoginPageProps> = ({ variant }) => {
           <div className="flex items-center gap-2">
             <button
               type="button"
+              onClick={() => navigateToPath(APP_ROUTES.docs)}
+              className="px-3 py-1.5 text-xs font-medium text-neutral-300 hover:text-white bg-neutral-900 border border-neutral-800 rounded-lg cursor-pointer inline-flex items-center gap-1.5 whitespace-nowrap"
+            >
+              <BookOpen className="w-3.5 h-3.5 text-amber-400" />
+              <span>Help &amp; Docs</span>
+            </button>
+            <button
+              type="button"
               onClick={() => navigateToPath(isAdminPortal ? APP_ROUTES.login : APP_ROUTES.loginadmin)}
-              className="px-3 py-1.5 text-xs font-medium text-neutral-300 hover:text-white bg-neutral-900 border border-neutral-800 rounded-lg cursor-pointer"
+              className="px-3 py-1.5 text-xs font-medium text-neutral-300 hover:text-white bg-neutral-900 border border-neutral-800 rounded-lg cursor-pointer whitespace-nowrap"
             >
               {isAdminPortal ? 'Switch to Crew Login (/log in)' : 'Admin Login (/loginadmin)'}
             </button>
@@ -504,15 +513,24 @@ export const LoginPage: React.FC<LoginPageProps> = ({ variant }) => {
               )}
             </div>
 
-            <div className="pt-4 border-t border-neutral-800 flex flex-wrap items-center justify-between gap-2 text-xs text-neutral-400">
-              <span>Setting up a new company?</span>
+            <div className="pt-4 border-t border-neutral-800 flex flex-wrap items-center justify-between gap-3 text-xs text-neutral-400">
               <button
                 type="button"
-                onClick={() => navigateToPath(APP_ROUTES.onboarding)}
-                className="text-amber-400 hover:underline cursor-pointer font-medium"
+                onClick={() => navigateToPath(APP_ROUTES.docs)}
+                className="text-neutral-300 hover:text-white hover:underline cursor-pointer"
               >
-                Create New Workspace →
+                Need help? Read User Guide &amp; API Docs →
               </button>
+              <div className="flex items-center gap-2">
+                <span>New company?</span>
+                <button
+                  type="button"
+                  onClick={() => navigateToPath(APP_ROUTES.onboarding)}
+                  className="text-amber-400 hover:underline cursor-pointer font-medium"
+                >
+                  Create Workspace →
+                </button>
+              </div>
             </div>
           </div>
         </div>

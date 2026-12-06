@@ -6,6 +6,7 @@ import {
   SAAS_PLAN_LIST,
   getPlanDefinition,
 } from '../config/plans';
+import type { StripeSyncReport } from '../types';
 import { extractInviteParamsFromLocation } from '../utils/router';
 import {
   CreditCard,
@@ -19,10 +20,13 @@ import {
   FileText,
   Clock,
   Loader2,
+  RefreshCw,
+  Database,
 } from 'lucide-react';
 
 export const BillingPanel: React.FC = () => {
   const {
+    organizations,
     activeOrg,
     activeOrgId,
     billingStatus,
@@ -32,6 +36,7 @@ export const BillingPanel: React.FC = () => {
     refreshBillingStatus,
     startStripeCheckout,
     openStripePortal,
+    syncBillingWithStripe,
     userHasPermission,
     activeRole,
   } = useApp();
@@ -41,7 +46,14 @@ export const BillingPanel: React.FC = () => {
   );
   const [submittingTier, setSubmittingTier] = useState<PlanTier | null>(null);
   const [openingPortal, setOpeningPortal] = useState(false);
+  const [isSyncingStripe, setIsSyncingStripe] = useState(false);
+  const [syncScope, setSyncScope] = useState<'current' | 'all'>('current');
+  const [syncReport, setSyncReport] = useState<StripeSyncReport | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const [stripeActionLink, setStripeActionLink] = useState<{
+    url: string;
+    label: string;
+  } | null>(null);
   const [checkoutBanner, setCheckoutBanner] = useState<'success' | 'canceled' | null>(null);
 
   const canManageBilling = userHasPermission('canManageCompanySettings');
@@ -103,9 +115,17 @@ export const BillingPanel: React.FC = () => {
   const handleCheckout = async (tier: PlanTier) => {
     if (!canManageBilling) return;
     setErrorMsg(null);
+    setStripeActionLink(null);
     setSubmittingTier(tier);
     try {
-      await startStripeCheckout(tier, interval);
+      const result = await startStripeCheckout(tier, interval);
+      if (!result.redirected && result.url) {
+        setStripeActionLink({
+          url: result.url,
+          label: `Continue to Stripe Checkout (${getPlanDefinition(tier).name})`,
+        });
+        setSubmittingTier(null);
+      }
     } catch (err: any) {
       setErrorMsg(err?.message || 'Unable to start Stripe checkout session.');
       setSubmittingTier(null);
@@ -115,15 +135,37 @@ export const BillingPanel: React.FC = () => {
   const handleOpenPortal = async () => {
     if (!canManageBilling) return;
     setErrorMsg(null);
+    setStripeActionLink(null);
     setOpeningPortal(true);
     try {
-      await openStripePortal();
+      const result = await openStripePortal();
+      if (!result.redirected && result.url) {
+        setStripeActionLink({
+          url: result.url,
+          label: 'Open Stripe Customer Billing Portal',
+        });
+        setOpeningPortal(false);
+      }
     } catch (err: any) {
       setErrorMsg(
         err?.message ||
           'Stripe customer portal is available once a subscription checkout has been completed.'
       );
       setOpeningPortal(false);
+    }
+  };
+
+  const handleManualStripeSync = async () => {
+    if (!canManageBilling || isSyncingStripe || !activeOrgId) return;
+    setErrorMsg(null);
+    setIsSyncingStripe(true);
+    try {
+      const report = await syncBillingWithStripe(syncScope);
+      setSyncReport(report);
+    } catch (err: any) {
+      setErrorMsg(err?.message || 'Unable to synchronize subscription status from Stripe.');
+    } finally {
+      setIsSyncingStripe(false);
     }
   };
 
@@ -159,6 +201,30 @@ export const BillingPanel: React.FC = () => {
         <div className="p-3 bg-neutral-800 border border-neutral-700 rounded-xl text-neutral-300 flex items-center gap-2">
           <AlertCircle className="w-4 h-4 text-amber-400 shrink-0" />
           <span>Checkout canceled. Your existing workspace plan remains unchanged.</span>
+        </div>
+      )}
+
+      {billingStatus?.stripeConfigError && (
+        <div className="p-3 bg-amber-500/10 border border-amber-500/30 rounded-xl text-amber-200 flex items-start gap-2">
+          <AlertCircle className="w-4 h-4 text-amber-400 shrink-0 mt-0.5" />
+          <span>{billingStatus.stripeConfigError}</span>
+        </div>
+      )}
+
+      {stripeActionLink && (
+        <div className="p-3.5 bg-emerald-500/10 border border-emerald-500/30 rounded-xl flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+          <div className="text-emerald-200">
+            Stripe session is ready. Embedded previews cannot host Stripe pages directly—open the secure session in a new tab:
+          </div>
+          <a
+            href={stripeActionLink.url}
+            target="_blank"
+            rel="noopener noreferrer"
+            className="inline-flex items-center justify-center gap-1.5 px-4 py-2 bg-amber-400 hover:bg-amber-300 text-neutral-950 font-bold rounded-lg transition-colors shrink-0"
+          >
+            <span>{stripeActionLink.label}</span>
+            <ExternalLink className="w-3.5 h-3.5" />
+          </a>
         </div>
       )}
 
@@ -385,6 +451,131 @@ export const BillingPanel: React.FC = () => {
           );
         })}
       </div>
+
+      {/* Administrative Stripe Reconciliation Utility */}
+      {canManageBilling && (
+        <div className="bg-neutral-950 border border-neutral-800 rounded-xl p-4 space-y-3.5">
+          <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-3">
+            <div className="space-y-1">
+              <div className="flex items-center gap-2">
+                <Database className="w-3.5 h-3.5 text-amber-400" />
+                <span className="font-semibold text-white">Stripe Database Sync</span>
+                <span className="px-1.5 py-0.5 rounded bg-amber-400/10 border border-amber-400/30 text-[10px] font-mono uppercase text-amber-300">
+                  Admin Utility
+                </span>
+              </div>
+              <p className="text-[11px] text-neutral-400 leading-relaxed">
+                Reconciles local database subscription statuses, plan tiers, and billing periods directly against live Stripe API records.
+              </p>
+            </div>
+
+            <button
+              type="button"
+              onClick={handleManualStripeSync}
+              disabled={!activeOrgId || isSyncingStripe}
+              className="flex items-center justify-center gap-1.5 px-3.5 py-2 bg-neutral-900 hover:bg-neutral-800 border border-amber-400/40 text-amber-300 font-semibold rounded-lg transition-colors cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed shrink-0"
+            >
+              <RefreshCw className={`w-3.5 h-3.5 ${isSyncingStripe ? 'animate-spin' : ''}`} />
+              <span>{isSyncingStripe ? 'Syncing Stripe...' : 'Sync with Stripe API'}</span>
+            </button>
+          </div>
+
+          <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-neutral-800/80">
+            <span className="text-[11px] text-neutral-400">Sync Scope</span>
+            <div className="inline-flex bg-neutral-900 p-1 rounded-lg border border-neutral-800">
+              <button
+                type="button"
+                onClick={() => setSyncScope('current')}
+                className={`px-2.5 py-1 rounded-md text-[11px] font-medium transition-colors cursor-pointer ${
+                  syncScope === 'current'
+                    ? 'bg-neutral-800 text-white'
+                    : 'text-neutral-400 hover:text-white'
+                }`}
+              >
+                Active Workspace
+              </button>
+              <button
+                type="button"
+                onClick={() => setSyncScope('all')}
+                className={`px-2.5 py-1 rounded-md text-[11px] font-medium transition-colors cursor-pointer ${
+                  syncScope === 'all'
+                    ? 'bg-neutral-800 text-white'
+                    : 'text-neutral-400 hover:text-white'
+                }`}
+              >
+                All Admin Workspaces ({organizations.length || 1})
+              </button>
+            </div>
+          </div>
+
+          {syncReport && (
+            <div className="space-y-2.5 pt-2 border-t border-neutral-800/80">
+              <div className="flex items-center justify-between text-[10px] font-mono text-neutral-400">
+                <span>
+                  SYNCED {new Date(syncReport.syncedAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' })}
+                </span>
+                <span>
+                  {syncReport.summary.total} CHECKED · {syncReport.summary.updated} UPDATED · {syncReport.summary.unchanged} IN SYNC
+                </span>
+              </div>
+
+              <div className="space-y-1.5">
+                {syncReport.results.map((item) => {
+                  const outcomeStyle: Record<string, string> = {
+                    updated: 'bg-emerald-500/15 text-emerald-300 border-emerald-500/30',
+                    unchanged: 'bg-neutral-800 text-neutral-300 border-neutral-700',
+                    no_stripe_record: 'bg-amber-400/10 text-amber-300 border-amber-400/30',
+                    error: 'bg-rose-500/15 text-rose-300 border-rose-500/30',
+                  };
+                  const outcomeLabel: Record<string, string> = {
+                    updated: 'Updated',
+                    unchanged: 'In Sync',
+                    no_stripe_record: 'No Stripe Record',
+                    error: 'Error',
+                  };
+
+                  return (
+                    <div
+                      key={item.orgId}
+                      className="p-2.5 bg-neutral-900/70 border border-neutral-800 rounded-lg space-y-1"
+                    >
+                      <div className="flex items-center justify-between gap-2 flex-wrap">
+                        <div className="flex items-center gap-2">
+                          <span className="font-semibold text-white">{item.orgName}</span>
+                          <span className="font-mono text-[10px] text-neutral-400">
+                            {item.previousStatus !== item.currentStatus
+                              ? `${item.previousStatus} → ${item.currentStatus}`
+                              : item.currentStatus}
+                            {item.previousPlanTier !== item.currentPlanTier
+                              ? ` · ${item.previousPlanTier} → ${item.currentPlanTier}`
+                              : ` · ${item.currentPlanTier}`}
+                          </span>
+                        </div>
+                        <span
+                          className={`px-1.5 py-0.5 rounded border text-[10px] font-mono ${
+                            outcomeStyle[item.outcome] || outcomeStyle.unchanged
+                          }`}
+                        >
+                          {outcomeLabel[item.outcome] || item.outcome}
+                        </span>
+                      </div>
+                      <div className="text-[11px] text-neutral-400">{item.message}</div>
+                      {(item.stripeCustomerId || item.stripeSubscriptionId) && (
+                        <div className="text-[10px] font-mono text-neutral-500 flex flex-wrap gap-3">
+                          {item.stripeCustomerId && <span>Customer: {item.stripeCustomerId}</span>}
+                          {item.stripeSubscriptionId && (
+                            <span>Subscription: {item.stripeSubscriptionId}</span>
+                          )}
+                        </div>
+                      )}
+                    </div>
+                  );
+                })}
+              </div>
+            </div>
+          )}
+        </div>
+      )}
 
       <div className="flex items-center justify-between text-[10px] font-mono text-neutral-500 pt-1">
         <span className="flex items-center gap-1">

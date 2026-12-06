@@ -107,9 +107,16 @@ export const HomePage: React.FC = () => {
           <button
             type="button"
             onClick={() => navigateToPath(APP_ROUTES.techs)}
-            className="text-xs font-semibold uppercase tracking-wider text-white/60 hover:text-white transition-colors cursor-pointer"
+            className="text-xs font-semibold uppercase tracking-wider text-white/60 hover:text-white transition-colors cursor-pointer whitespace-nowrap"
           >
             Tech Portal
+          </button>
+          <button
+            type="button"
+            onClick={() => navigateToPath(APP_ROUTES.docs)}
+            className="text-xs font-semibold uppercase tracking-wider text-white/60 hover:text-white transition-colors cursor-pointer whitespace-nowrap"
+          >
+            Docs
           </button>
         </nav>
 
@@ -397,6 +404,7 @@ export const HomePage: React.FC = () => {
             { label: 'Admin Login (/loginadmin)', path: APP_ROUTES.loginadmin },
             { label: 'Client Portal (/portal)', path: APP_ROUTES['client-portal'] },
             { label: 'Tech Portal (/techs)', path: APP_ROUTES.techs },
+            { label: 'User & API Docs (/docs)', path: APP_ROUTES.docs },
           ].map((r) => (
             <button
               key={r.path}

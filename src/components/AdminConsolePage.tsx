@@ -671,6 +671,13 @@ export const AdminConsolePage: React.FC<AdminConsolePageProps> = ({
           <div className="flex items-center gap-2 shrink-0">
             <button
               type="button"
+              onClick={() => navigateToPath(APP_ROUTES.docs)}
+              className="px-3 py-1.5 bg-neutral-900 hover:bg-neutral-800 border border-neutral-800 rounded-lg text-xs text-neutral-300 hover:text-white cursor-pointer"
+            >
+              Docs
+            </button>
+            <button
+              type="button"
               onClick={() => navigateToPath(APP_ROUTES.home)}
               className="px-3 py-1.5 bg-neutral-900 hover:bg-neutral-800 border border-neutral-800 rounded-lg text-xs text-neutral-300 cursor-pointer"
             >

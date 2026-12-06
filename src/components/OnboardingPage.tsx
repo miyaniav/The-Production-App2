@@ -21,6 +21,7 @@ import {
   Check,
   CheckCircle2,
   CreditCard,
+  ExternalLink,
   Layers,
   Lock,
   Mail,
@@ -63,6 +64,7 @@ export const OnboardingPage: React.FC = () => {
   const [submitting, setSubmitting] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [successMsg, setSuccessMsg] = useState<string | null>(null);
+  const [stripeCheckoutUrl, setStripeCheckoutUrl] = useState<string | null>(null);
 
   useEffect(() => {
     const inviteParams = extractInviteParamsFromLocation();
@@ -143,16 +145,22 @@ export const OnboardingPage: React.FC = () => {
       return;
     }
     setErrorMsg(null);
+    setStripeCheckoutUrl(null);
     setSubmitting(true);
     try {
-      await createWorkspace({
+      const createdOrg = await createWorkspace({
         name: workspaceName.trim(),
         companyEmail: (companyEmail || currentUser?.email || '').trim(),
         planTier: selectedPlan,
         billingInterval: selectedInterval,
       });
       if (goToStripe) {
-        await startStripeCheckout(selectedPlan, selectedInterval);
+        const result = await startStripeCheckout(selectedPlan, selectedInterval, createdOrg.id);
+        if (!result.redirected && result.url) {
+          setStripeCheckoutUrl(result.url);
+          setSuccessMsg('Workspace provisioned. Open Stripe Checkout in a new tab to activate your subscription.');
+          setSubmitting(false);
+        }
       } else {
         navigateToPath(APP_ROUTES.dashboard);
       }
@@ -229,9 +237,31 @@ export const OnboardingPage: React.FC = () => {
         )}
 
         {successMsg && (
-          <div className="p-3.5 bg-emerald-500/10 border border-emerald-500/30 rounded-xl text-xs text-emerald-300 flex items-center gap-2">
-            <CheckCircle2 className="w-4 h-4 shrink-0" />
-            <span>{successMsg}</span>
+          <div className="p-3.5 bg-emerald-500/10 border border-emerald-500/30 rounded-xl text-xs text-emerald-300 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+            <div className="flex items-center gap-2">
+              <CheckCircle2 className="w-4 h-4 shrink-0" />
+              <span>{successMsg}</span>
+            </div>
+            {stripeCheckoutUrl && (
+              <div className="flex items-center gap-2 shrink-0">
+                <a
+                  href={stripeCheckoutUrl}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="inline-flex items-center gap-1.5 px-4 py-2 bg-amber-400 hover:bg-amber-300 text-neutral-950 font-bold rounded-lg transition-colors"
+                >
+                  <span>Continue to Stripe Checkout</span>
+                  <ExternalLink className="w-3.5 h-3.5" />
+                </a>
+                <button
+                  type="button"
+                  onClick={() => navigateToPath(APP_ROUTES.dashboard)}
+                  className="px-3 py-2 bg-neutral-900 hover:bg-neutral-800 border border-white/15 text-neutral-200 font-semibold rounded-lg cursor-pointer"
+                >
+                  Enter Workspace
+                </button>
+              </div>
+            )}
           </div>
         )}
 

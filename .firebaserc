@@ -1,5 +1,15 @@
 {
   "projects": {
     "default": "project-1254170e-a90d-4676-b62"
-  }
+  },
+  "targets": {
+    "project-1254170e-a90d-4676-b62": {
+      "hosting": {
+        "stagegrid": [
+          "stagegrid"
+        ]
+      }
+    }
+  },
+  "etags": {}
 }

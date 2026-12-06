@@ -835,8 +835,38 @@ export interface OrgBillingStatus {
   currentPeriodEnd: string | null;
   cancelAtPeriodEnd: boolean;
   stripeConfigured: boolean;
+  stripeConfigError?: string | null;
   hasStripeCustomer: boolean;
   activeMemberCount: number;
+}
+
+export type StripeSyncOutcome = 'updated' | 'unchanged' | 'no_stripe_record' | 'error';
+
+export interface StripeSyncWorkspaceResult {
+  orgId: string;
+  orgName: string;
+  outcome: StripeSyncOutcome;
+  previousStatus: import('../config/plans').SubscriptionStatus;
+  currentStatus: import('../config/plans').SubscriptionStatus;
+  previousPlanTier: import('../config/plans').PlanTier;
+  currentPlanTier: import('../config/plans').PlanTier;
+  billingInterval: import('../config/plans').BillingInterval;
+  stripeCustomerId?: string | null;
+  stripeSubscriptionId?: string | null;
+  message: string;
+}
+
+export interface StripeSyncReport {
+  syncedAt: string;
+  scope: 'current' | 'all';
+  summary: {
+    total: number;
+    updated: number;
+    unchanged: number;
+    noStripeRecord: number;
+    errors: number;
+  };
+  results: StripeSyncWorkspaceResult[];
 }
 
 export interface PublicApprovalRecord {

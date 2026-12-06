@@ -189,6 +189,13 @@ export const TechPortalPage: React.FC = () => {
             </button>
             <button
               type="button"
+              onClick={() => navigateToPath(APP_ROUTES.docs)}
+              className="px-3 py-1.5 text-xs font-medium text-neutral-300 hover:text-white rounded-md hover:bg-neutral-800 cursor-pointer"
+            >
+              Docs
+            </button>
+            <button
+              type="button"
               onClick={() => navigateToPath(APP_ROUTES.login)}
               className="px-3 py-1.5 text-xs font-medium text-neutral-300 hover:text-white rounded-md hover:bg-neutral-800 cursor-pointer"
             >

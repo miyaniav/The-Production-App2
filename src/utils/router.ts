@@ -12,7 +12,10 @@ export type AppRouteKey =
   | 'admin-proposals'
   | 'admin-inventory'
   | 'admin-invoices'
-  | 'admin-roster';
+  | 'admin-roster'
+  | 'docs'
+  | 'docs-user-guide'
+  | 'docs-api';
 
 export const APP_ROUTES: Record<AppRouteKey, string> = {
   home: '/',
@@ -29,6 +32,9 @@ export const APP_ROUTES: Record<AppRouteKey, string> = {
   'admin-inventory': '/admin/inventory',
   'admin-invoices': '/admin/invoices',
   'admin-roster': '/admin/roster',
+  docs: '/docs',
+  'docs-user-guide': '/docs/user-guide',
+  'docs-api': '/docs/api',
 };
 
 export function normalizePathname(rawPathname: string): string {
@@ -96,6 +102,13 @@ export function parseAppRoute(pathname: string): AppRouteKey {
       return 'admin-invoices';
     case '/admin/roster':
       return 'admin-roster';
+    case '/docs':
+    case '/docs/user-guide':
+    case '/help':
+      return 'docs-user-guide';
+    case '/docs/api':
+    case '/api-docs':
+      return 'docs-api';
     default:
       return 'home';
   }

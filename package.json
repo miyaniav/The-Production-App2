@@ -10,7 +10,22 @@
     "preview": "vite preview",
     "clean": "rm -rf dist server.js",
     "lint": "tsc --noEmit",
-    "db:push": "drizzle-kit push --config=backend/db/drizzle.config.ts"
+    "db:push": "drizzle-kit push --config=backend/db/drizzle.config.ts",
+    "stripe:whoami": "stripe whoami --format json",
+    "stripe:login": "stripe login",
+    "stripe:setup-products": "tsx scripts/setup-stripe-products.ts",
+    "stripe:listen": "stripe listen --events checkout.session.completed,checkout.session.async_payment_succeeded,customer.subscription.created,customer.subscription.updated,customer.subscription.deleted,invoice.paid,invoice.payment_failed --forward-to http://localhost:3000/api/billing/webhook",
+    "stripe:trigger": "stripe trigger",
+    "stripe:trigger:suite": "stripe trigger checkout.session.completed && stripe trigger customer.subscription.updated && stripe trigger invoice.payment_failed",
+    "stripe:logs": "stripe logs tail",
+    "firebase:whoami": "firebase login:list",
+    "firebase:login": "firebase login --no-localhost",
+    "firebase:login:url": "firebase login --non-interactive",
+    "firebase:projects": "firebase projects:list",
+    "firebase:rules:lint": "npx eslint -c eslint.rules.config.mjs firestore.rules",
+    "firebase:deploy:hosting": "npm run build && firebase deploy --only hosting:stagegrid",
+    "firebase:deploy:rules": "npm run firebase:rules:lint && firebase deploy --only firestore:rules",
+    "firebase:deploy": "npm run firebase:rules:lint && npm run build && firebase deploy --only hosting:stagegrid,firestore:rules"
   },
   "dependencies": {
     "@firebase/eslint-plugin-security-rules": "^0.0.2",
@@ -45,6 +60,7 @@
     "vite": "^8.3.0"
   },
   "devDependencies": {
+    "@stripe/cli": "^1.56.0",
     "@types/express": "^4.17.21",
     "@types/node": "^22.14.0",
     "@types/pg": "^8.23.1",

@@ -91,12 +91,16 @@ function defaultTrialEndIso(): string {
 
 export async function isWebhookEventProcessed(eventId: string): Promise<boolean> {
   if (isPostgresConfigured()) {
-    const rows = await db
-      .select({ eventId: stripeWebhookEvents.eventId })
-      .from(stripeWebhookEvents)
-      .where(eq(stripeWebhookEvents.eventId, eventId))
-      .limit(1);
-    return rows.length > 0;
+    try {
+      const rows = await db
+        .select({ eventId: stripeWebhookEvents.eventId })
+        .from(stripeWebhookEvents)
+        .where(eq(stripeWebhookEvents.eventId, eventId))
+        .limit(1);
+      if (rows.length > 0) return true;
+    } catch (err: any) {
+      console.warn('[BillingStore] Postgres webhook check fallback:', err?.message || err);
+    }
   }
 
   const store = loadLocalStore();
@@ -105,11 +109,15 @@ export async function isWebhookEventProcessed(eventId: string): Promise<boolean>
 
 export async function markWebhookEventProcessed(eventId: string): Promise<void> {
   if (isPostgresConfigured()) {
-    await db
-      .insert(stripeWebhookEvents)
-      .values({ eventId })
-      .onConflictDoNothing({ target: stripeWebhookEvents.eventId });
-    return;
+    try {
+      await db
+        .insert(stripeWebhookEvents)
+        .values({ eventId })
+        .onConflictDoNothing({ target: stripeWebhookEvents.eventId });
+      return;
+    } catch (err: any) {
+      console.warn('[BillingStore] Postgres webhook mark fallback:', err?.message || err);
+    }
   }
 
   const store = loadLocalStore();
@@ -330,6 +338,64 @@ export async function findOrganizationByStripeCustomer(
   return (
     Object.values(store.orgs).find((o) => o.stripeCustomerId === stripeCustomerId) || null
   );
+}
+
+export async function listAdminOrganizationsForUid(uid: string): Promise<ServerOrgRecord[]> {
+  if (!uid) return [];
+  const orgIds = new Set<string>();
+
+  if (isPostgresConfigured()) {
+    try {
+      const [ownedRows, adminMemberRows] = await Promise.all([
+        db
+          .select({ id: organizations.id })
+          .from(organizations)
+          .where(eq(organizations.ownerUid, uid)),
+        db
+          .select({ orgId: organizationMembers.orgId })
+          .from(organizationMembers)
+          .where(
+            and(
+              eq(organizationMembers.uid, uid),
+              eq(organizationMembers.role, 'Admin'),
+              eq(organizationMembers.status, 'Active')
+            )
+          ),
+      ]);
+      for (const r of ownedRows) orgIds.add(r.id);
+      for (const m of adminMemberRows) orgIds.add(m.orgId);
+    } catch (err: any) {
+      console.warn('[BillingStore] Postgres listAdminOrganizations fallback:', err?.message || err);
+    }
+  }
+
+  try {
+    const snap = await adminDb
+      .collection('organizations')
+      .where('ownerUid', '==', uid)
+      .limit(50)
+      .get();
+    for (const docSnap of snap.docs) {
+      orgIds.add(docSnap.id);
+    }
+  } catch {
+    // Non-fatal on Starter Tier projects without IAM
+  }
+
+  const store = loadLocalStore();
+  for (const org of Object.values(store.orgs)) {
+    if (org.ownerUid === uid) {
+      orgIds.add(org.id);
+    }
+  }
+  for (const [orgId, members] of Object.entries(store.members)) {
+    if (members.some((m) => m.uid === uid && m.role === 'Admin' && m.status === 'Active')) {
+      orgIds.add(orgId);
+    }
+  }
+
+  const records = await Promise.all(Array.from(orgIds).map((id) => getOrganizationRecord(id)));
+  return records.filter((r): r is ServerOrgRecord => r !== null);
 }
 
 export async function upsertOrgMemberRecord(

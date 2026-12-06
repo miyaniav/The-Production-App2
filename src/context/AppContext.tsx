@@ -70,6 +70,7 @@ import {
   OrganizationSummary,
   OrgMembership,
   OrgBillingStatus,
+  StripeSyncReport,
   PublicApprovalRecord,
 } from '../types';
 import {
@@ -141,8 +142,15 @@ interface AppContextType {
   switchOrganization: (orgId: string) => Promise<void>;
   acceptOrgInvite: (orgId: string, inviteCode?: string) => Promise<OrganizationSummary>;
   refreshBillingStatus: (sessionId?: string) => Promise<OrgBillingStatus | null>;
-  startStripeCheckout: (planTier: PlanTier, interval: BillingInterval) => Promise<void>;
-  openStripePortal: () => Promise<void>;
+  startStripeCheckout: (
+    planTier: PlanTier,
+    interval: BillingInterval,
+    orgIdOverride?: string
+  ) => Promise<{ url: string; redirected: boolean }>;
+  openStripePortal: (
+    orgIdOverride?: string
+  ) => Promise<{ url: string; redirected: boolean }>;
+  syncBillingWithStripe: (scope?: 'current' | 'all') => Promise<StripeSyncReport>;
 
   // User Roles & RBAC
   simulatedRole: UserRole | null;
@@ -1166,6 +1174,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         currentPeriodEnd: org.currentPeriodEnd || null,
         cancelAtPeriodEnd: Boolean(org.cancelAtPeriodEnd),
         stripeConfigured: Boolean(data?.stripeConfigured),
+        stripeConfigError: data?.stripeConfigError || null,
         hasStripeCustomer: Boolean(org.hasStripeCustomer),
         activeMemberCount: teamUsers.filter((u) => u.status !== 'Suspended').length || 1,
       };
@@ -1844,29 +1853,55 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     return summary;
   };
 
-  const startStripeCheckout = async (planTier: PlanTier, interval: BillingInterval) => {
-    if (!activeOrgId || !auth.currentUser) {
+  const navigateOrReturnExternalUrl = (url: string): { url: string; redirected: boolean } => {
+    const isEmbedded = typeof window !== 'undefined' && window.self !== window.top;
+    if (!isEmbedded && typeof window !== 'undefined') {
+      window.location.assign(url);
+      return { url, redirected: true };
+    }
+    return { url, redirected: false };
+  };
+
+  const ensureOrgProvisionedOnServer = async (
+    targetOrgId: string,
+    planTier?: PlanTier,
+    interval?: BillingInterval
+  ) => {
+    const matchingOrg =
+      organizations.find((o) => o.id === targetOrgId) ||
+      (activeOrg?.id === targetOrgId ? activeOrg : null);
+    const name = matchingOrg?.name || settings.companyName || 'Production Workspace';
+    await authFetch('/api/orgs/provision', {
+      method: 'POST',
+      body: JSON.stringify({
+        orgId: targetOrgId,
+        name,
+        slug: matchingOrg?.slug || slugifyWorkspaceName(name),
+        planTier: planTier || matchingOrg?.planTier || 'starter',
+        billingInterval: interval || matchingOrg?.billingInterval || 'monthly',
+      }),
+    });
+  };
+
+  const startStripeCheckout = async (
+    planTier: PlanTier,
+    interval: BillingInterval,
+    orgIdOverride?: string
+  ): Promise<{ url: string; redirected: boolean }> => {
+    const targetOrgId = orgIdOverride || activeOrgId;
+    if (!targetOrgId || !auth.currentUser) {
       throw new Error('Sign in and select a workspace before starting checkout.');
     }
 
     const doRequest = () =>
       authFetch('/api/billing/checkout', {
         method: 'POST',
-        body: JSON.stringify({ orgId: activeOrgId, planTier, interval }),
+        body: JSON.stringify({ orgId: targetOrgId, planTier, interval }),
       });
 
     let resp = await doRequest();
     if (resp.status === 404) {
-      await authFetch('/api/orgs/provision', {
-        method: 'POST',
-        body: JSON.stringify({
-          orgId: activeOrgId,
-          name: activeOrg?.name || settings.companyName || 'Production Workspace',
-          slug: activeOrg?.slug || slugifyWorkspaceName(settings.companyName || 'workspace'),
-          planTier,
-          billingInterval: interval,
-        }),
-      });
+      await ensureOrgProvisionedOnServer(targetOrgId, planTier, interval);
       resp = await doRequest();
     }
 
@@ -1874,22 +1909,130 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     if (!resp.ok || !data?.url) {
       throw new Error(data?.error || 'Unable to start Stripe Checkout.');
     }
-    window.location.assign(data.url);
+    return navigateOrReturnExternalUrl(data.url);
   };
 
-  const openStripePortal = async () => {
-    if (!activeOrgId || !auth.currentUser) {
+  const openStripePortal = async (
+    orgIdOverride?: string
+  ): Promise<{ url: string; redirected: boolean }> => {
+    const targetOrgId = orgIdOverride || activeOrgId;
+    if (!targetOrgId || !auth.currentUser) {
       throw new Error('Sign in and select a workspace before opening the billing portal.');
     }
-    const resp = await authFetch('/api/billing/portal', {
-      method: 'POST',
-      body: JSON.stringify({ orgId: activeOrgId }),
-    });
+    const doRequest = () =>
+      authFetch('/api/billing/portal', {
+        method: 'POST',
+        body: JSON.stringify({ orgId: targetOrgId }),
+      });
+
+    let resp = await doRequest();
+    if (resp.status === 404) {
+      await ensureOrgProvisionedOnServer(targetOrgId);
+      resp = await doRequest();
+    }
+
     const data = await resp.json().catch(() => ({}));
     if (!resp.ok || !data?.url) {
       throw new Error(data?.error || 'Unable to open Stripe Customer Portal.');
     }
-    window.location.assign(data.url);
+    return navigateOrReturnExternalUrl(data.url);
+  };
+
+  const syncBillingWithStripe = async (
+    scope: 'current' | 'all' = 'current'
+  ): Promise<StripeSyncReport> => {
+    if (!activeOrgId || !auth.currentUser) {
+      throw new Error('Sign in and select a workspace before syncing with Stripe.');
+    }
+
+    const doRequest = () =>
+      authFetch('/api/billing/sync', {
+        method: 'POST',
+        body: JSON.stringify({ orgId: activeOrgId, scope }),
+      });
+
+    let resp = await doRequest();
+    if (resp.status === 404) {
+      await ensureOrgProvisionedOnServer(activeOrgId);
+      resp = await doRequest();
+    }
+
+    const data = await resp.json().catch(() => ({}));
+    if (!resp.ok) {
+      throw new Error(data?.error || 'Unable to synchronize subscription status from Stripe.');
+    }
+
+    const org = data?.organization;
+    if (org) {
+      setBillingStatus({
+        orgId: org.id,
+        name: org.name,
+        slug: org.slug,
+        ownerUid: activeOrg?.ownerUid || auth.currentUser.uid,
+        planTier: org.planTier,
+        billingInterval: org.billingInterval,
+        subscriptionStatus: org.subscriptionStatus,
+        seatLimit: org.seatLimit ?? null,
+        activeQuotesLimit: org.activeQuotesLimit ?? null,
+        trialEndsAt: org.trialEndsAt || null,
+        currentPeriodEnd: org.currentPeriodEnd || null,
+        cancelAtPeriodEnd: Boolean(org.cancelAtPeriodEnd),
+        stripeConfigured: Boolean(data?.stripeConfigured),
+        stripeConfigError: data?.stripeConfigError || null,
+        hasStripeCustomer: Boolean(org.hasStripeCustomer),
+        activeMemberCount: teamUsers.filter((u) => u.status !== 'Suspended').length || 1,
+      });
+    }
+
+    const resultMap = new Map<string, any>(
+      Array.isArray(data?.results) ? data.results.map((r: any) => [r.orgId, r]) : []
+    );
+
+    setOrganizations((prev) =>
+      prev.map((o) => {
+        if (org && o.id === org.id) {
+          return {
+            ...o,
+            name: org.name,
+            slug: org.slug,
+            planTier: org.planTier,
+            billingInterval: org.billingInterval,
+            subscriptionStatus: org.subscriptionStatus,
+            seatLimit: org.seatLimit ?? null,
+            activeQuotesLimit: org.activeQuotesLimit ?? null,
+            trialEndsAt: org.trialEndsAt || null,
+            currentPeriodEnd: org.currentPeriodEnd || null,
+            cancelAtPeriodEnd: Boolean(org.cancelAtPeriodEnd),
+          };
+        }
+        const synced = resultMap.get(o.id);
+        if (synced && synced.outcome === 'updated') {
+          const planDef = getPlanDefinition(synced.currentPlanTier);
+          return {
+            ...o,
+            planTier: synced.currentPlanTier,
+            billingInterval: synced.billingInterval,
+            subscriptionStatus: synced.currentStatus,
+            seatLimit: planDef.seatLimit,
+            activeQuotesLimit: planDef.activeQuotesLimit,
+          };
+        }
+        return o;
+      })
+    );
+
+    return {
+      syncedAt: String(data?.syncedAt || new Date().toISOString()),
+      scope: data?.scope === 'all' ? 'all' : 'current',
+      summary: data?.summary || {
+        total: 0,
+        updated: 0,
+        unchanged: 0,
+        noStripeRecord: 0,
+        errors: 0,
+      },
+      results: Array.isArray(data?.results) ? data.results : [],
+    };
   };
 
   // Google Sign-in with Popup (basic identity provider, no restricted Workspace scopes)
@@ -4371,6 +4514,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         refreshBillingStatus,
         startStripeCheckout,
         openStripePortal,
+        syncBillingWithStripe,
 
         // User Roles & RBAC
         simulatedRole,

@@ -29,34 +29,46 @@ Keep the key outside the repository. Never commit or share it; service-account J
 
 ## 2. Configure Stripe Products & Webhook
 
-1. In **Stripe Dashboard → Product Catalog**, create 3 recurring SaaS products matching `/src/config/plans.ts`:
-   - **Starter**: `$79/mo` and `$758/yr` (3 seats, 25 quotes, 14-day trial)
-   - **Studio**: `$199/mo` and `$1,910/yr` (15 seats, unlimited quotes)
-   - **Enterprise**: `$449/mo` and `$4,310/yr` (unlimited seats & quotes)
-2. Copy the 6 recurring `price_...` IDs into `.env`:
+1. Authenticate the Stripe CLI (either interactive browser pairing or a **Restricted API Key** `rk_test_...` / `rk_live_...` with least-privilege permissions rather than a full `sk_...` key):
+   ```bash
+   npm run stripe:whoami
+   npm run stripe:login
+   ```
+2. Provision the 3 separate recurring SaaS products matching `/src/config/plans.ts` (never share a single product across tiers) via the idempotent CLI script, or create them in **Stripe Dashboard → Product Catalog**:
+   - **Starter**: `$79/mo` and `$768/yr` (3 seats, 25 quotes, 14-day trial)
+   - **Studio**: `$199/mo` and `$1,980/yr` (15 seats, unlimited quotes)
+   - **Enterprise**: `$449/mo` and `$4,488/yr` (unlimited seats & quotes)
+   ```bash
+   npm run stripe:setup-products
+   ```
+3. Copy the 6 recurring `price_...` IDs printed by the script into Settings → Secrets / `.env`:
    - `STRIPE_PRICE_STARTER_MONTHLY`
    - `STRIPE_PRICE_STARTER_ANNUAL`
    - `STRIPE_PRICE_STUDIO_MONTHLY`
    - `STRIPE_PRICE_STUDIO_ANNUAL`
    - `STRIPE_PRICE_ENTERPRISE_MONTHLY`
    - `STRIPE_PRICE_ENTERPRISE_ANNUAL`
-3. In **Stripe Dashboard → Billing → Customer Portal**, enable plan switching, payment method updates, and cancellation so `/api/billing/portal` works seamlessly.
-4. Create a **Stripe Webhook** pointing to:
+4. In **Stripe Dashboard → Billing → Customer Portal**, enable plan switching, payment method updates, and cancellation so `/api/billing/portal` works seamlessly.
+5. Create a **Stripe Webhook** pointing to:
    ```text
    https://<YOUR_DOMAIN>/api/billing/webhook
    ```
    Subscribe to these events:
    - `checkout.session.completed`
+   - `checkout.session.async_payment_succeeded`
    - `customer.subscription.created`
    - `customer.subscription.updated`
    - `customer.subscription.deleted`
    - `invoice.payment_failed`
    - `invoice.paid`
-5. Set `STRIPE_WEBHOOK_SECRET="whsec_..."` in your environment.
+6. Set `STRIPE_WEBHOOK_SECRET="whsec_..."` in your environment.
 
-For local testing with the Stripe CLI:
+For local webhook forwarding and test event simulation with the Stripe CLI:
 ```bash
-stripe listen --forward-to http://localhost:3000/api/billing/webhook
+npm run stripe:listen
+npm run stripe:trigger:suite
+npm run stripe:trigger -- checkout.session.completed
+npm run stripe:logs
 ```
 
 ---
