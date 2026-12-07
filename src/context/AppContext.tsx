@@ -2352,7 +2352,15 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     let collectedSources: GroundingSource[] = [];
 
     try {
-      const response = await authFetch('/api/gemini/chat', {
+      const requestedModel = options?.useSearchGrounding
+        ? 'gemini-4-hydrogen'
+        : session.model || 'gemini-4-hydrogen';
+      const targetEndpoint =
+        !options?.useSearchGrounding && requestedModel.includes('/')
+          ? '/api/openrouter/chat'
+          : '/api/gemini/chat';
+
+      const response = await authFetch(targetEndpoint, {
         method: 'POST',
         body: JSON.stringify({
           orgId: activeOrgId,
@@ -2360,9 +2368,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
             role: m.role,
             content: m.content,
           })),
-          model: options?.useSearchGrounding
-            ? 'gemini-4-hydrogen'
-            : session.model || 'gemini-4-hydrogen',
+          model: requestedModel,
           systemInstruction: session.systemInstruction,
           useSearchGrounding: Boolean(options?.useSearchGrounding),
           stream: true,

@@ -11,15 +11,21 @@ export interface ChatRolePreset {
   suggestedPrompts: string[];
 }
 
-export const GEMINI_MODELS: {
+export type AiProviderType = 'gemini' | 'openrouter';
+
+export interface AiModelPreset {
   id: GeminiModelType;
+  provider: AiProviderType;
   label: string;
   description: string;
   tag: string;
   speed: string;
-}[] = [
+}
+
+export const GEMINI_MODELS: AiModelPreset[] = [
   {
     id: 'gemini-4-hydrogen',
+    provider: 'gemini',
     label: 'Gemini 4 Hydrogen',
     description: 'Recommended default model with Google Search grounding for production planning, RFP proposals, and ADI specs.',
     tag: 'Recommended (Default)',
@@ -27,6 +33,7 @@ export const GEMINI_MODELS: {
   },
   {
     id: 'gemini-3.1-flash-lite',
+    provider: 'gemini',
     label: 'Gemini 3.1 Flash Lite',
     description: 'Ultra-low latency model optimized for quick lookups, pinouts, and instantaneous Q&A.',
     tag: 'Ultra Fast',
@@ -34,6 +41,7 @@ export const GEMINI_MODELS: {
   },
   {
     id: 'gemini-4-neon',
+    provider: 'gemini',
     label: 'Gemini 4 Neon',
     description: 'Complex reasoning model for system engineering and electrical load architecture (requires billing-enabled API key).',
     tag: 'Paid Key Required',
@@ -41,12 +49,58 @@ export const GEMINI_MODELS: {
   },
   {
     id: 'gemini-4-carbon',
+    provider: 'gemini',
     label: 'Gemini 4 Carbon',
     description: 'Maximum reasoning depth for multi-stage production engineering audits (requires billing-enabled API key).',
     tag: 'Paid Key Required',
     speed: 'Comprehensive',
   },
+  {
+    id: 'openai/gpt-4o',
+    provider: 'openrouter',
+    label: 'OpenAI GPT-4o',
+    description: 'OpenAI GPT-4o via OpenRouter for production logistics, run-of-show drafting, and technical synthesis.',
+    tag: 'OpenRouter',
+    speed: 'Balanced',
+  },
+  {
+    id: 'openai/gpt-4o-mini',
+    provider: 'openrouter',
+    label: 'OpenAI GPT-4o Mini',
+    description: 'Fast, low-cost OpenAI GPT-4o Mini via OpenRouter for quick checklists and client emails.',
+    tag: 'OpenRouter',
+    speed: 'Fast',
+  },
+  {
+    id: 'anthropic/claude-sonnet-4',
+    provider: 'openrouter',
+    label: 'Claude Sonnet 4',
+    description: 'Anthropic Claude Sonnet 4 via OpenRouter for detailed proposals and clear technical documentation.',
+    tag: 'OpenRouter',
+    speed: 'Balanced',
+  },
+  {
+    id: 'meta-llama/llama-3.3-70b-instruct',
+    provider: 'openrouter',
+    label: 'Llama 3.3 70B Instruct',
+    description: 'Meta Llama 3.3 70B routed through OpenRouter for fast general AV assistance.',
+    tag: 'OpenRouter',
+    speed: 'Fast',
+  },
+  {
+    id: 'deepseek/deepseek-chat',
+    provider: 'openrouter',
+    label: 'DeepSeek Chat',
+    description: 'DeepSeek Chat routed through OpenRouter for technical engineering calculations and Q&A.',
+    tag: 'OpenRouter',
+    speed: 'Fast',
+  },
 ];
+
+export function isOpenRouterModelId(model?: string | null): boolean {
+  if (!model) return false;
+  return model.includes('/');
+}
 
 export const CHAT_ROLE_PRESETS: ChatRolePreset[] = [
   {

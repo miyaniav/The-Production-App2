@@ -301,6 +301,12 @@ export const ENVIRONMENT_VARS_DOC: EnvironmentVarDoc[] = [
     purpose: 'Authorizes server-side @google/genai calls on /api/gemini/* and /api/adi/*.',
   },
   {
+    name: 'OPENROUTER_API_KEY',
+    category: 'Core & Security',
+    required: 'Optional (for OpenRouter)',
+    purpose: 'Authorizes server-side OpenRouter chat completions (openai/gpt-4o, Claude, Llama) on /api/openrouter/*.',
+  },
+  {
     name: 'APP_URL',
     category: 'Core & Security',
     required: 'Production',

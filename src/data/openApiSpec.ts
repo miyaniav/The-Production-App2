@@ -683,6 +683,88 @@ export const API_ENDPOINT_GUIDES: ApiEndpointGuide[] = [
 });`,
   },
   {
+    id: 'openrouter-chat',
+    tag: 'Gemini AI',
+    method: 'POST',
+    path: '/api/openrouter/chat',
+    summary: 'OpenRouter multi-provider chat completion (standard or SSE stream)',
+    description:
+      'Proxies chat completions server-side to https://openrouter.ai/api/v1/chat/completions using OPENROUTER_API_KEY, forwarding HTTP-Referer and X-Title headers. Supports openai/gpt-4o, anthropic/claude-sonnet-4, Llama 3.3, DeepSeek, and SSE streaming.',
+    auth: 'bearer',
+    authDetail: 'Firebase ID Token',
+    rateLimit: '30 req / 60s per user',
+    requestBodyExample: JSON.stringify(
+      {
+        model: 'openai/gpt-4o',
+        messages: [{ role: 'user', content: 'Draft a run-of-show for a 500-seat corporate keynote.' }],
+        stream: false,
+      },
+      null,
+      2
+    ),
+    responseExample: JSON.stringify(
+      {
+        text: '07:00 Load-in & power distro check...',
+        model: 'openai/gpt-4o',
+        provider: 'openrouter',
+        sources: [],
+      },
+      null,
+      2
+    ),
+    statusCodes: [
+      { code: 200, meaning: 'JSON response or text/event-stream SSE chunks' },
+      { code: 400, meaning: 'Empty or missing messages array' },
+      { code: 401, meaning: 'Missing Firebase token or OPENROUTER_API_KEY not configured' },
+      { code: 429, meaning: 'Rate limit exceeded (30/min)' },
+    ],
+    curlExample: `curl -X POST https://your-domain.com/api/openrouter/chat \\
+  -H "Authorization: Bearer $FIREBASE_ID_TOKEN" \\
+  -H "Content-Type: application/json" \\
+  -d '{"model":"openai/gpt-4o","messages":[{"role":"user","content":"What is the meaning of life?"}],"stream":false}'`,
+    tsExample: `const res = await fetch('/api/openrouter/chat', {
+  method: 'POST',
+  headers: {
+    Authorization: \`Bearer \${idToken}\`,
+    'Content-Type': 'application/json',
+  },
+  body: JSON.stringify({
+    model: 'openai/gpt-4o',
+    messages: [{ role: 'user', content: prompt }],
+    stream: false,
+  }),
+});`,
+  },
+  {
+    id: 'openrouter-status',
+    tag: 'Gemini AI',
+    method: 'GET',
+    path: '/api/openrouter/status',
+    summary: 'Check OpenRouter configuration and supported models',
+    description:
+      'Returns whether OPENROUTER_API_KEY is configured server-side along with the default model (openai/gpt-4o) and curated OpenRouter model presets.',
+    auth: 'bearer',
+    authDetail: 'Firebase ID Token',
+    responseExample: JSON.stringify(
+      {
+        configured: true,
+        defaultModel: 'openai/gpt-4o',
+        models: [{ id: 'openai/gpt-4o', label: 'OpenAI GPT-4o (OpenRouter)', speed: 'Balanced' }],
+      },
+      null,
+      2
+    ),
+    statusCodes: [
+      { code: 200, meaning: 'OpenRouter status and model catalog returned' },
+      { code: 401, meaning: 'Missing or invalid Firebase ID Token' },
+    ],
+    curlExample: `curl https://your-domain.com/api/openrouter/status \\
+  -H "Authorization: Bearer $FIREBASE_ID_TOKEN"`,
+    tsExample: `const res = await fetch('/api/openrouter/status', {
+  headers: { Authorization: \`Bearer \${idToken}\` },
+});`,
+  },
+  {
     id: 'gemini-rfp-proposal',
     tag: 'Gemini AI',
     method: 'POST',

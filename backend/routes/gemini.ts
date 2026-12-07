@@ -1,6 +1,12 @@
 import { Router, Request, Response } from 'express';
 import { Type } from '@google/genai';
 import { getGeminiClient, parseGeminiError } from '../lib/gemini.ts';
+import {
+  createOpenRouterChatCompletion,
+  isOpenRouterModel,
+  normalizeMessagesForOpenRouter,
+  streamOpenRouterChatCompletion,
+} from '../lib/openrouter.ts';
 import { createRateLimiter, requireAuth } from '../middleware/auth.ts';
 
 export const geminiRouter = Router();
@@ -119,6 +125,57 @@ geminiRouter.post('/chat', async (req: Request, res: Response) => {
       return res
         .status(400)
         .json({ error: 'Messages array is required with at least one message' });
+    }
+
+    if (!useSearchGrounding && isOpenRouterModel(requestedModel)) {
+      const openRouterMessages = normalizeMessagesForOpenRouter(messages, systemInstruction);
+      const siteUrl =
+        typeof req.headers.origin === 'string' && /^https?:\/\//i.test(req.headers.origin)
+          ? req.headers.origin
+          : undefined;
+
+      if (stream) {
+        res.setHeader('Content-Type', 'text/event-stream');
+        res.setHeader('Cache-Control', 'no-cache');
+        res.setHeader('Connection', 'keep-alive');
+        res.flushHeaders?.();
+
+        try {
+          await streamOpenRouterChatCompletion(
+            {
+              model: requestedModel.trim(),
+              messages: openRouterMessages,
+              siteUrl,
+              siteTitle: 'StageGrid AV',
+            },
+            (chunkText) => {
+              res.write(`data: ${JSON.stringify({ text: chunkText })}\n\n`);
+            }
+          );
+          res.write('data: [DONE]\n\n');
+          res.end();
+        } catch (streamErr: any) {
+          const message = streamErr?.message || 'Error streaming response from OpenRouter';
+          res.write(`data: ${JSON.stringify({ error: message })}\n\n`);
+          res.end();
+        }
+        return;
+      }
+
+      const result = await createOpenRouterChatCompletion({
+        model: requestedModel.trim(),
+        messages: openRouterMessages,
+        siteUrl,
+        siteTitle: 'StageGrid AV',
+      });
+
+      return res.json({
+        text: result.text,
+        model: result.model,
+        provider: 'openrouter',
+        usage: result.usage,
+        sources: [],
+      });
     }
 
     // Normalize model name (strip "models/" prefix if provided)

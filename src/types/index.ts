@@ -601,7 +601,14 @@ export type GeminiModelType =
   | 'gemini-3.1-flash-lite'
   | 'gemini-4-neon'
   | 'gemini-4-carbon'
-  | 'gemini-4-argon';
+  | 'gemini-4-argon'
+  | 'openai/gpt-4o'
+  | 'openai/gpt-4o-mini'
+  | 'anthropic/claude-sonnet-4'
+  | 'meta-llama/llama-3.3-70b-instruct'
+  | 'deepseek/deepseek-chat';
+
+export type AiModelType = GeminiModelType;
 
 export interface GroundingSource {
   title: string;

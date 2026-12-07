@@ -28,7 +28,12 @@ import {
   Globe,
 } from 'lucide-react';
 import { GeminiModelType, ChatMessageItem } from '../types';
-import { GEMINI_MODELS, CHAT_ROLE_PRESETS, ChatRolePreset } from '../utils/geminiPresets';
+import {
+  GEMINI_MODELS,
+  CHAT_ROLE_PRESETS,
+  ChatRolePreset,
+  isOpenRouterModelId,
+} from '../utils/geminiPresets';
 
 interface GeminiChatProps {
   isDrawer?: boolean;
@@ -146,7 +151,9 @@ export const GeminiChat: React.FC<GeminiChatProps> = ({ isDrawer = false, onClos
 
   const handleModelSelect = (model: GeminiModelType) => {
     setSelectedModel(model);
-    if (model === 'gemini-4-hydrogen') {
+    if (isOpenRouterModelId(model)) {
+      setUseSearchGrounding(false);
+    } else if (model === 'gemini-4-hydrogen') {
       setUseSearchGrounding(true);
     }
     if (activeSession) {
@@ -293,11 +300,20 @@ Please consider this labor roster for: `;
               onChange={(e) => handleModelSelect(e.target.value as GeminiModelType)}
               className="bg-neutral-900 border border-neutral-700 text-neutral-200 text-xs font-mono rounded-lg px-2.5 py-1.5 focus:outline-none focus:border-amber-400 cursor-pointer hover:bg-neutral-800"
             >
-              {GEMINI_MODELS.map((m) => (
-                <option key={m.id} value={m.id}>
-                  {m.label} ({m.speed})
-                </option>
-              ))}
+              <optgroup label="Google Gemini">
+                {GEMINI_MODELS.filter((m) => m.provider === 'gemini').map((m) => (
+                  <option key={m.id} value={m.id}>
+                    {m.label} ({m.speed})
+                  </option>
+                ))}
+              </optgroup>
+              <optgroup label="OpenRouter (Multi-Provider)">
+                {GEMINI_MODELS.filter((m) => m.provider === 'openrouter').map((m) => (
+                  <option key={m.id} value={m.id}>
+                    {m.label} ({m.speed})
+                  </option>
+                ))}
+              </optgroup>
             </select>
           </div>
 
@@ -575,7 +591,9 @@ Please consider this labor roster for: `;
                       {!isUser && (
                         <div className="flex items-center justify-between text-[10px] text-neutral-400 border-b border-neutral-800/80 pb-1.5 mb-1.5 font-mono">
                           <span className="flex items-center gap-1.5">
-                            <span className="font-bold text-amber-400">Gemini</span>
+                            <span className="font-bold text-amber-400">
+                              {isOpenRouterModelId(activeSession.model) ? 'OpenRouter' : 'Gemini'}
+                            </span>
                             <span>•</span>
                             <span>{activeSession.model}</span>
                             <span>•</span>
