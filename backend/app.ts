@@ -1,6 +1,6 @@
 import express, { Express } from 'express';
 import { apiRouter } from './routes/index.ts';
-import { billingWebhookHandler } from './routes/billing.ts';
+import { stripeWebhookRouter } from './routes/stripeWebhook.ts';
 
 export function createBackendApp(): Express {
   const app = express();
@@ -17,13 +17,10 @@ export function createBackendApp(): Express {
   });
 
   // Stripe webhook requires the raw unparsed request Buffer BEFORE express.json()
-  app.post(
-    '/api/billing/webhook',
-    express.raw({ type: 'application/json', limit: '2mb' }),
-    billingWebhookHandler
-  );
+  app.use('/api/billing/webhook', stripeWebhookRouter);
+  app.use('/api/webhooks/stripe', stripeWebhookRouter);
 
-  app.use(express.json({ limit: '18mb' }));
+  app.use(express.json({ limit: '35mb' }));
 
   // Mount master /api router
   app.use('/api', apiRouter);

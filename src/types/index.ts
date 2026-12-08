@@ -591,6 +591,8 @@ export type ActiveTab =
   | 'team'
   | 'audit'
   | 'chat'
+  | 'decisions'
+  | 'doc-analyzer'
   | 'settings';
 
 export * from './roles';

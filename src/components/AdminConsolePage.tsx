@@ -11,6 +11,7 @@ import { InventoryManager } from './InventoryManager';
 import { InvoicesManager } from './InvoicesManager';
 import { TeamManager } from './TeamManager';
 import { AuditLogViewer } from './AuditLogViewer';
+import { StripeWebhookHealthWidget } from './StripeWebhookHealthWidget';
 import { exportToCSV, getCsvDateStamp } from '../utils/csvExport';
 import { APP_ROUTES, AppRouteKey, navigateToPath } from '../utils/router';
 import {
@@ -847,6 +848,9 @@ export const AdminConsolePage: React.FC<AdminConsolePageProps> = ({
                       </div>
                     </button>
                   </div>
+
+                  {/* Real-time Stripe Webhook Health Monitor (24h) */}
+                  <StripeWebhookHealthWidget onOpenBilling={onOpenBilling} />
 
                   {/* Quick Candidate Queue & Quick Actions */}
                   <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">

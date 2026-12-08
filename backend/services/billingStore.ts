@@ -1,9 +1,15 @@
 import fs from 'fs';
 import path from 'path';
-import { eq, and } from 'drizzle-orm';
+import { EventEmitter } from 'events';
+import { eq, and, desc, gte, sql } from 'drizzle-orm';
 import { adminDb } from '../lib/firebase-admin.ts';
 import { db, isPostgresConfigured } from '../db/index.ts';
-import { organizations, organizationMembers, stripeWebhookEvents } from '../db/schema.ts';
+import {
+  organizations,
+  organizationMembers,
+  stripeWebhookEvents,
+  stripeWebhookLogs,
+} from '../db/schema.ts';
 import {
   BillingInterval,
   PlanTier,
@@ -45,10 +51,68 @@ export interface ServerOrgMemberRecord {
   createdAt: string;
 }
 
+export type WebhookEventLogStatus = 'processed' | 'failed' | 'deduplicated';
+
+export interface WebhookEventLogEntry {
+  id: string;
+  eventId: string | null;
+  eventType: string;
+  status: WebhookEventLogStatus;
+  orgId: string | null;
+  subscriptionStatus: string | null;
+  httpStatus: number;
+  latencyMs: number;
+  errorMessage: string | null;
+  endpointPath: string;
+  createdAt: string;
+}
+
+export interface WebhookHourlyBucket {
+  hourIso: string;
+  hourLabel: string;
+  processed: number;
+  failed: number;
+  deduplicated: number;
+  total: number;
+}
+
+export interface WebhookEventTypeSummary {
+  eventType: string;
+  processed: number;
+  failed: number;
+  deduplicated: number;
+  total: number;
+}
+
+export interface WebhookHealthMetrics {
+  windowHours: 24;
+  generatedAt: string;
+  stripeConfigured: boolean;
+  webhookSecretConfigured: boolean;
+  healthState: 'healthy' | 'degraded' | 'failing' | 'idle';
+  processed24h: number;
+  failed24h: number;
+  deduplicated24h: number;
+  total24h: number;
+  successRate24h: number | null;
+  avgLatencyMs24h: number;
+  lastEventAt: string | null;
+  lastSuccessAt: string | null;
+  lastFailureAt: string | null;
+  lastErrorMessage: string | null;
+  hourlyBuckets24h: WebhookHourlyBucket[];
+  eventTypeBreakdown24h: WebhookEventTypeSummary[];
+  recentEvents: WebhookEventLogEntry[];
+}
+
+export const webhookTelemetryEmitter = new EventEmitter();
+webhookTelemetryEmitter.setMaxListeners(100);
+
 interface LocalBillingStorePayload {
   orgs: Record<string, ServerOrgRecord>;
   members: Record<string, ServerOrgMemberRecord[]>;
   processedEvents: Record<string, string>;
+  webhookLogs: WebhookEventLogEntry[];
 }
 
 const LOCAL_STORE_PATH =
@@ -66,13 +130,14 @@ function loadLocalStore(): LocalBillingStorePayload {
         orgs: parsed?.orgs || {},
         members: parsed?.members || {},
         processedEvents: parsed?.processedEvents || {},
+        webhookLogs: Array.isArray(parsed?.webhookLogs) ? parsed.webhookLogs : [],
       };
       return memoryStore;
     }
   } catch {
     // ignore corrupted temp store
   }
-  memoryStore = { orgs: {}, members: {}, processedEvents: {} };
+  memoryStore = { orgs: {}, members: {}, processedEvents: {}, webhookLogs: [] };
   return memoryStore;
 }
 
@@ -89,8 +154,99 @@ function defaultTrialEndIso(): string {
   return new Date(Date.now() + TRIAL_PERIOD_DAYS * 86400 * 1000).toISOString();
 }
 
+let billingSchemaReady = false;
+let billingSchemaPromise: Promise<boolean> | null = null;
+let postgresBackoffUntil = 0;
+let loggedPostgresFallback = false;
+
+function handlePostgresBillingError(context: string, err: any) {
+  postgresBackoffUntil = Date.now() + 60_000;
+  billingSchemaReady = false;
+  if (!loggedPostgresFallback) {
+    loggedPostgresFallback = true;
+    const msg = String(err?.cause?.message || err?.message || err || 'unavailable').split('\n')[0];
+    console.info(`[BillingStore] Postgres ${context} unavailable (${msg}); using Firestore/local store.`);
+  }
+}
+
+async function ensurePostgresBillingReady(): Promise<boolean> {
+  if (!isPostgresConfigured()) return false;
+  if (Date.now() < postgresBackoffUntil) return false;
+  if (billingSchemaReady) return true;
+  if (billingSchemaPromise) return billingSchemaPromise;
+
+  billingSchemaPromise = (async () => {
+    try {
+      await db.execute(sql`
+        CREATE TABLE IF NOT EXISTS "organizations" (
+          "id" text PRIMARY KEY NOT NULL,
+          "name" text NOT NULL,
+          "slug" text NOT NULL,
+          "owner_uid" text NOT NULL,
+          "plan_tier" text DEFAULT 'starter' NOT NULL,
+          "billing_interval" text DEFAULT 'monthly' NOT NULL,
+          "subscription_status" text DEFAULT 'trialing' NOT NULL,
+          "stripe_customer_id" text,
+          "stripe_subscription_id" text,
+          "seat_limit" integer,
+          "active_quotes_limit" integer,
+          "trial_ends_at" text,
+          "current_period_end" text,
+          "cancel_at_period_end" boolean DEFAULT false NOT NULL,
+          "created_at" timestamp DEFAULT now(),
+          "updated_at" timestamp DEFAULT now()
+        );
+      `);
+      await db.execute(sql`
+        CREATE TABLE IF NOT EXISTS "organization_members" (
+          "id" text PRIMARY KEY NOT NULL,
+          "org_id" text NOT NULL,
+          "uid" text,
+          "email" text NOT NULL,
+          "display_name" text,
+          "role" text DEFAULT 'Technician' NOT NULL,
+          "status" text DEFAULT 'Active' NOT NULL,
+          "invite_code" text,
+          "created_at" timestamp DEFAULT now()
+        );
+      `);
+      await db.execute(sql`
+        CREATE TABLE IF NOT EXISTS "stripe_webhook_events" (
+          "event_id" text PRIMARY KEY NOT NULL,
+          "processed_at" timestamp DEFAULT now() NOT NULL
+        );
+      `);
+      await db.execute(sql`
+        CREATE TABLE IF NOT EXISTS "stripe_webhook_logs" (
+          "id" text PRIMARY KEY NOT NULL,
+          "event_id" text,
+          "event_type" text NOT NULL,
+          "status" text NOT NULL,
+          "org_id" text,
+          "subscription_status" text,
+          "http_status" integer DEFAULT 200 NOT NULL,
+          "latency_ms" integer DEFAULT 0 NOT NULL,
+          "error_message" text,
+          "endpoint_path" text,
+          "created_at" timestamp DEFAULT now() NOT NULL
+        );
+      `);
+      billingSchemaReady = true;
+      loggedPostgresFallback = false;
+      return true;
+    } catch (err: any) {
+      handlePostgresBillingError('schema init', err);
+      return false;
+    } finally {
+      billingSchemaPromise = null;
+    }
+  })();
+
+  return billingSchemaPromise;
+}
+
 export async function isWebhookEventProcessed(eventId: string): Promise<boolean> {
-  if (isPostgresConfigured()) {
+  if (await ensurePostgresBillingReady()) {
     try {
       const rows = await db
         .select({ eventId: stripeWebhookEvents.eventId })
@@ -99,7 +255,7 @@ export async function isWebhookEventProcessed(eventId: string): Promise<boolean>
         .limit(1);
       if (rows.length > 0) return true;
     } catch (err: any) {
-      console.warn('[BillingStore] Postgres webhook check fallback:', err?.message || err);
+      handlePostgresBillingError('webhook check', err);
     }
   }
 
@@ -108,7 +264,7 @@ export async function isWebhookEventProcessed(eventId: string): Promise<boolean>
 }
 
 export async function markWebhookEventProcessed(eventId: string): Promise<void> {
-  if (isPostgresConfigured()) {
+  if (await ensurePostgresBillingReady()) {
     try {
       await db
         .insert(stripeWebhookEvents)
@@ -116,7 +272,7 @@ export async function markWebhookEventProcessed(eventId: string): Promise<void> 
         .onConflictDoNothing({ target: stripeWebhookEvents.eventId });
       return;
     } catch (err: any) {
-      console.warn('[BillingStore] Postgres webhook mark fallback:', err?.message || err);
+      handlePostgresBillingError('webhook mark', err);
     }
   }
 
@@ -130,9 +286,252 @@ export async function markWebhookEventProcessed(eventId: string): Promise<void> 
   saveLocalStore(store);
 }
 
+const WEBHOOK_LOG_RETENTION_MS = 48 * 3600 * 1000;
+
+export async function recordWebhookEventLog(input: {
+  eventId?: string | null;
+  eventType: string;
+  status: WebhookEventLogStatus;
+  orgId?: string | null;
+  subscriptionStatus?: string | null;
+  httpStatus: number;
+  latencyMs: number;
+  errorMessage?: string | null;
+  endpointPath?: string | null;
+}): Promise<WebhookEventLogEntry> {
+  const now = new Date();
+  const entry: WebhookEventLogEntry = {
+    id: `whlog_${now.getTime()}_${Math.random().toString(36).slice(2, 8)}`,
+    eventId: input.eventId || null,
+    eventType: input.eventType || 'unknown',
+    status: input.status,
+    orgId: input.orgId || null,
+    subscriptionStatus: input.subscriptionStatus || null,
+    httpStatus: Number.isFinite(input.httpStatus) ? Math.round(input.httpStatus) : 200,
+    latencyMs: Math.max(0, Math.round(Number.isFinite(input.latencyMs) ? input.latencyMs : 0)),
+    errorMessage: input.errorMessage ? String(input.errorMessage).slice(0, 500) : null,
+    endpointPath: input.endpointPath || '/api/billing/webhook',
+    createdAt: now.toISOString(),
+  };
+
+  // Always update local fast cache/file so UI telemetry responds immediately
+  const store = loadLocalStore();
+  const cutoffMs = Date.now() - WEBHOOK_LOG_RETENTION_MS;
+  store.webhookLogs = [
+    entry,
+    ...(store.webhookLogs || []).filter((item) => {
+      const ts = new Date(item.createdAt).getTime();
+      return Number.isFinite(ts) && ts >= cutoffMs;
+    }),
+  ].slice(0, 500);
+  saveLocalStore(store);
+
+  if (await ensurePostgresBillingReady()) {
+    try {
+      await db.insert(stripeWebhookLogs).values({
+        id: entry.id,
+        eventId: entry.eventId,
+        eventType: entry.eventType,
+        status: entry.status,
+        orgId: entry.orgId,
+        subscriptionStatus: entry.subscriptionStatus,
+        httpStatus: entry.httpStatus,
+        latencyMs: entry.latencyMs,
+        errorMessage: entry.errorMessage,
+        endpointPath: entry.endpointPath,
+        createdAt: now,
+      });
+    } catch (err: any) {
+      handlePostgresBillingError('webhook log insert', err);
+    }
+  }
+
+  webhookTelemetryEmitter.emit('update', { orgId: entry.orgId, entry });
+  return entry;
+}
+
+export async function getWebhookHealthMetrics24h(options?: {
+  orgId?: string | null;
+  stripeConfigured?: boolean;
+  webhookSecretConfigured?: boolean;
+}): Promise<WebhookHealthMetrics> {
+  const now = new Date();
+  const nowMs = now.getTime();
+  const windowCutoffMs = nowMs - 24 * 3600 * 1000;
+  const windowCutoffDate = new Date(windowCutoffMs);
+
+  let logs: WebhookEventLogEntry[] = [];
+  let loadedFromPostgres = false;
+
+  if (await ensurePostgresBillingReady()) {
+    try {
+      const rows = await db
+        .select()
+        .from(stripeWebhookLogs)
+        .where(gte(stripeWebhookLogs.createdAt, windowCutoffDate))
+        .orderBy(desc(stripeWebhookLogs.createdAt))
+        .limit(1000);
+
+      logs = rows.map((r) => ({
+        id: r.id,
+        eventId: r.eventId || null,
+        eventType: r.eventType,
+        status: (r.status as WebhookEventLogStatus) || 'processed',
+        orgId: r.orgId || null,
+        subscriptionStatus: r.subscriptionStatus || null,
+        httpStatus: r.httpStatus ?? 200,
+        latencyMs: r.latencyMs ?? 0,
+        errorMessage: r.errorMessage || null,
+        endpointPath: r.endpointPath || '/api/billing/webhook',
+        createdAt: r.createdAt?.toISOString() || now.toISOString(),
+      }));
+      loadedFromPostgres = true;
+    } catch (err: any) {
+      handlePostgresBillingError('webhook metrics query', err);
+    }
+  }
+
+  if (!loadedFromPostgres) {
+    const store = loadLocalStore();
+    logs = (store.webhookLogs || [])
+      .filter((item) => {
+        const ts = new Date(item.createdAt).getTime();
+        return Number.isFinite(ts) && ts >= windowCutoffMs;
+      })
+      .sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime());
+  }
+
+  // Scope to workspace events plus unassigned infrastructure/signature failures (orgId === null)
+  // so admins always see invalid-signature attacks or misconfigured deliveries alongside org updates.
+  const targetOrgId = options?.orgId || null;
+  const scopedLogs = targetOrgId
+    ? logs.filter((entry) => entry.orgId === targetOrgId || entry.orgId === null)
+    : logs;
+
+  // Build 24 continuous hourly buckets ending at the current UTC hour
+  const currentHourDate = new Date(now);
+  currentHourDate.setUTCMinutes(0, 0, 0);
+  const currentHourStartMs = currentHourDate.getTime();
+  const hourlyMap = new Map<string, WebhookHourlyBucket>();
+  const hourlyList: WebhookHourlyBucket[] = [];
+
+  for (let i = 23; i >= 0; i--) {
+    const bucketDate = new Date(currentHourStartMs - i * 3600 * 1000);
+    const hourIso = bucketDate.toISOString().slice(0, 13) + ':00:00.000Z';
+    const hourNum = bucketDate.getUTCHours().toString().padStart(2, '0');
+    const bucket: WebhookHourlyBucket = {
+      hourIso,
+      hourLabel: `${hourNum}:00`,
+      processed: 0,
+      failed: 0,
+      deduplicated: 0,
+      total: 0,
+    };
+    hourlyMap.set(hourIso, bucket);
+    hourlyList.push(bucket);
+  }
+
+  let processed24h = 0;
+  let failed24h = 0;
+  let deduplicated24h = 0;
+  let latencySum = 0;
+  let latencyCount = 0;
+  let lastEventAt: string | null = scopedLogs[0]?.createdAt || null;
+  let lastSuccessAt: string | null = null;
+  let lastFailureAt: string | null = null;
+  let lastErrorMessage: string | null = null;
+
+  const eventTypeMap = new Map<string, WebhookEventTypeSummary>();
+
+  for (const entry of scopedLogs) {
+    if (entry.status === 'processed') {
+      processed24h += 1;
+      if (!lastSuccessAt) lastSuccessAt = entry.createdAt;
+    } else if (entry.status === 'failed') {
+      failed24h += 1;
+      if (!lastFailureAt) {
+        lastFailureAt = entry.createdAt;
+        lastErrorMessage = entry.errorMessage || `HTTP ${entry.httpStatus}`;
+      }
+    } else if (entry.status === 'deduplicated') {
+      deduplicated24h += 1;
+    }
+
+    if (Number.isFinite(entry.latencyMs) && entry.latencyMs >= 0) {
+      latencySum += entry.latencyMs;
+      latencyCount += 1;
+    }
+
+    const entryDate = new Date(entry.createdAt);
+    if (!Number.isNaN(entryDate.getTime())) {
+      const hourIso = entryDate.toISOString().slice(0, 13) + ':00:00.000Z';
+      const bucket = hourlyMap.get(hourIso);
+      if (bucket) {
+        bucket[entry.status] += 1;
+        bucket.total += 1;
+      }
+    }
+
+    const existingType = eventTypeMap.get(entry.eventType) || {
+      eventType: entry.eventType,
+      processed: 0,
+      failed: 0,
+      deduplicated: 0,
+      total: 0,
+    };
+    existingType[entry.status] += 1;
+    existingType.total += 1;
+    eventTypeMap.set(entry.eventType, existingType);
+  }
+
+  const total24h = scopedLogs.length;
+  const authoritativeAttempts = processed24h + failed24h;
+  const successRate24h =
+    authoritativeAttempts > 0
+      ? Number(((processed24h / authoritativeAttempts) * 100).toFixed(1))
+      : null;
+  const avgLatencyMs24h = latencyCount > 0 ? Math.round(latencySum / latencyCount) : 0;
+
+  let healthState: WebhookHealthMetrics['healthState'] = 'idle';
+  if (total24h === 0) {
+    healthState = 'idle';
+  } else if (failed24h === 0) {
+    healthState = 'healthy';
+  } else if (successRate24h !== null && successRate24h < 70) {
+    healthState = 'failing';
+  } else {
+    healthState = 'degraded';
+  }
+
+  const eventTypeBreakdown24h = Array.from(eventTypeMap.values()).sort(
+    (a, b) => b.total - a.total
+  );
+
+  return {
+    windowHours: 24,
+    generatedAt: now.toISOString(),
+    stripeConfigured: Boolean(options?.stripeConfigured),
+    webhookSecretConfigured: Boolean(options?.webhookSecretConfigured),
+    healthState,
+    processed24h,
+    failed24h,
+    deduplicated24h,
+    total24h,
+    successRate24h,
+    avgLatencyMs24h,
+    lastEventAt,
+    lastSuccessAt,
+    lastFailureAt,
+    lastErrorMessage,
+    hourlyBuckets24h: hourlyList,
+    eventTypeBreakdown24h,
+    recentEvents: scopedLogs.slice(0, 15),
+  };
+}
+
 export async function getOrganizationRecord(orgId: string): Promise<ServerOrgRecord | null> {
   // 1. Check PostgreSQL if configured
-  if (isPostgresConfigured()) {
+  if (await ensurePostgresBillingReady()) {
     try {
       const rows = await db
         .select()
@@ -161,7 +560,7 @@ export async function getOrganizationRecord(orgId: string): Promise<ServerOrgRec
         };
       }
     } catch (err: any) {
-      console.warn('[BillingStore] Postgres getOrganization fallback:', err?.message || err);
+      handlePostgresBillingError('getOrganization', err);
     }
   }
 
@@ -205,7 +604,7 @@ export async function upsertOrganizationRecord(record: ServerOrgRecord): Promise
   store.orgs[record.id] = record;
   saveLocalStore(store);
 
-  if (isPostgresConfigured()) {
+  if (await ensurePostgresBillingReady()) {
     try {
       await db
         .insert(organizations)
@@ -245,10 +644,18 @@ export async function upsertOrganizationRecord(record: ServerOrgRecord): Promise
           },
         });
     } catch (err: any) {
-      console.warn('[BillingStore] Postgres upsertOrganization non-fatal:', err?.message || err);
+      handlePostgresBillingError('upsertOrganization', err);
     }
   }
 
+  await writeOrgSubscriptionToFirestore(record);
+
+  return record;
+}
+
+export async function writeOrgSubscriptionToFirestore(
+  record: ServerOrgRecord
+): Promise<{ synced: boolean; error?: string }> {
   try {
     await adminDb
       .collection('organizations')
@@ -290,15 +697,22 @@ export async function upsertOrganizationRecord(record: ServerOrgRecord): Promise
           currentPeriodEnd: record.currentPeriodEnd,
           cancelAtPeriodEnd: record.cancelAtPeriodEnd,
           hasStripeCustomer: Boolean(record.stripeCustomerId),
+          hasActiveSubscription:
+            Boolean(record.stripeSubscriptionId) && record.subscriptionStatus !== 'canceled',
           updatedAt: record.updatedAt,
         },
         { merge: true }
       );
-  } catch {
-    // Non-fatal on Starter Tier projects without IAM
+    return { synced: true };
+  } catch (err: any) {
+    const message = String(err?.message || err || 'Firestore sync failed');
+    const isPermissionDenied =
+      err?.code === 7 || message.includes('PERMISSION_DENIED') || message.includes('Could not load the default credentials');
+    if (!isPermissionDenied) {
+      console.warn('[BillingStore] Firestore billing sync warning:', message);
+    }
+    return { synced: false, error: message };
   }
-
-  return record;
 }
 
 export async function findOrganizationByStripeCustomer(
@@ -306,7 +720,7 @@ export async function findOrganizationByStripeCustomer(
 ): Promise<ServerOrgRecord | null> {
   if (!stripeCustomerId) return null;
 
-  if (isPostgresConfigured()) {
+  if (await ensurePostgresBillingReady()) {
     try {
       const rows = await db
         .select()
@@ -316,8 +730,8 @@ export async function findOrganizationByStripeCustomer(
       if (rows[0]) {
         return await getOrganizationRecord(rows[0].id);
       }
-    } catch {
-      // ignore
+    } catch (err: any) {
+      handlePostgresBillingError('findOrganizationByStripeCustomer', err);
     }
   }
 
@@ -344,7 +758,7 @@ export async function listAdminOrganizationsForUid(uid: string): Promise<ServerO
   if (!uid) return [];
   const orgIds = new Set<string>();
 
-  if (isPostgresConfigured()) {
+  if (await ensurePostgresBillingReady()) {
     try {
       const [ownedRows, adminMemberRows] = await Promise.all([
         db
@@ -365,7 +779,7 @@ export async function listAdminOrganizationsForUid(uid: string): Promise<ServerO
       for (const r of ownedRows) orgIds.add(r.id);
       for (const m of adminMemberRows) orgIds.add(m.orgId);
     } catch (err: any) {
-      console.warn('[BillingStore] Postgres listAdminOrganizations fallback:', err?.message || err);
+      handlePostgresBillingError('listAdminOrganizations', err);
     }
   }
 
@@ -412,7 +826,7 @@ export async function upsertOrgMemberRecord(
   store.members[member.orgId] = list;
   saveLocalStore(store);
 
-  if (isPostgresConfigured()) {
+  if (await ensurePostgresBillingReady()) {
     try {
       await db
         .insert(organizationMembers)
@@ -438,7 +852,7 @@ export async function upsertOrgMemberRecord(
           },
         });
     } catch (err: any) {
-      console.warn('[BillingStore] Postgres upsertOrgMember non-fatal:', err?.message || err);
+      handlePostgresBillingError('upsertOrgMember', err);
     }
   }
 
@@ -469,7 +883,7 @@ export async function upsertOrgMemberRecord(
 }
 
 export async function getOrgMembers(orgId: string): Promise<ServerOrgMemberRecord[]> {
-  if (isPostgresConfigured()) {
+  if (await ensurePostgresBillingReady()) {
     try {
       const rows = await db
         .select()
@@ -488,8 +902,8 @@ export async function getOrgMembers(orgId: string): Promise<ServerOrgMemberRecor
           createdAt: r.createdAt?.toISOString() || new Date().toISOString(),
         }));
       }
-    } catch {
-      // ignore
+    } catch (err: any) {
+      handlePostgresBillingError('getOrgMembers', err);
     }
   }
 
@@ -526,7 +940,7 @@ export async function getOrgMemberByUid(
   orgId: string,
   uid: string
 ): Promise<ServerOrgMemberRecord | null> {
-  if (isPostgresConfigured()) {
+  if (await ensurePostgresBillingReady()) {
     try {
       const rows = await db
         .select()
@@ -547,8 +961,8 @@ export async function getOrgMemberByUid(
           createdAt: r.createdAt?.toISOString() || new Date().toISOString(),
         };
       }
-    } catch {
-      // ignore
+    } catch (err: any) {
+      handlePostgresBillingError('getOrgMemberByUid', err);
     }
   }
 

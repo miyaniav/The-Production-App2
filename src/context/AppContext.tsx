@@ -300,7 +300,11 @@ interface AppContextType {
   sendMessageToGemini: (
     sessionId: string,
     text: string,
-    options?: { onToken?: (accumulated: string) => void; useSearchGrounding?: boolean }
+    options?: {
+      onToken?: (accumulated: string) => void;
+      useSearchGrounding?: boolean;
+      session?: ChatSession;
+    }
   ) => Promise<string>;
   isGeminiGenerating: boolean;
 
@@ -947,6 +951,11 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     return saved || null;
   });
 
+  const chatSessionsRef = useRef<ChatSession[]>(chatSessions);
+  useEffect(() => {
+    chatSessionsRef.current = chatSessions;
+  }, [chatSessions]);
+
   const [isGeminiGenerating, setIsGeminiGenerating] = useState<boolean>(false);
 
   // Reset in-memory operational state safely (e.g., on workspace switch or sign-out)
@@ -960,6 +969,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     setClients([]);
     setMaintenanceRecords([]);
     setAuditLogs([]);
+    chatSessionsRef.current = [];
     setChatSessions([]);
     setActiveChatSessionId(null);
     setDiagrams([]);
@@ -2254,7 +2264,8 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       updatedAt: new Date().toISOString(),
     };
 
-    const updated = [newSession, ...chatSessions];
+    const updated = [newSession, ...chatSessionsRef.current];
+    chatSessionsRef.current = updated;
     setChatSessions(updated);
     setActiveChatSessionId(newSessionId);
     localStorage.setItem(`${STORAGE_PREFIX}chat_sessions`, JSON.stringify(updated));
@@ -2272,9 +2283,10 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   };
 
   const updateChatSession = async (id: string, updates: Partial<ChatSession>) => {
-    const updated = chatSessions.map((s) =>
+    const updated = chatSessionsRef.current.map((s) =>
       s.id === id ? { ...s, ...updates, updatedAt: new Date().toISOString() } : s
     );
+    chatSessionsRef.current = updated;
     setChatSessions(updated);
     localStorage.setItem(`${STORAGE_PREFIX}chat_sessions`, JSON.stringify(updated));
 
@@ -2288,7 +2300,8 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   };
 
   const deleteChatSession = async (id: string) => {
-    const updated = chatSessions.filter((s) => s.id !== id);
+    const updated = chatSessionsRef.current.filter((s) => s.id !== id);
+    chatSessionsRef.current = updated;
     setChatSessions(updated);
     localStorage.setItem(`${STORAGE_PREFIX}chat_sessions`, JSON.stringify(updated));
 
@@ -2308,12 +2321,17 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   const sendMessageToGemini = async (
     sessionId: string,
     userText: string,
-    options?: { onToken?: (accumulated: string) => void; useSearchGrounding?: boolean }
+    options?: {
+      onToken?: (accumulated: string) => void;
+      useSearchGrounding?: boolean;
+      session?: ChatSession;
+    }
   ): Promise<string> => {
     const trimmed = userText.trim();
     if (!trimmed) return '';
 
-    const session = chatSessions.find((s) => s.id === sessionId);
+    const session =
+      options?.session || chatSessionsRef.current.find((s) => s.id === sessionId);
     if (!session) {
       throw new Error('Chat session not found');
     }

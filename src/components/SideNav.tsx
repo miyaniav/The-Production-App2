@@ -17,6 +17,8 @@ import {
   PanelLeftClose,
   PanelLeftOpen,
   CreditCard,
+  ListChecks,
+  FileSearch,
 } from 'lucide-react';
 
 export interface NavItemConfig {
@@ -44,6 +46,8 @@ export function useDashboardNavItems(): NavItemConfig[] {
   return [
     { id: 'dashboard', label: 'Overview', icon: <LayoutDashboard className="w-4 h-4 shrink-0" /> },
     { id: 'chat' as ActiveTab, label: 'Gemini AI', icon: <Sparkles className="w-4 h-4 shrink-0 text-amber-400" /> },
+    { id: 'decisions' as ActiveTab, label: 'Sort, Score & Decide', icon: <ListChecks className="w-4 h-4 shrink-0 text-amber-400" /> },
+    { id: 'doc-analyzer' as ActiveTab, label: 'Analyze Docs & Files', icon: <FileSearch className="w-4 h-4 shrink-0 text-amber-400" /> },
     { id: 'inventory', label: 'Inventory', icon: <Package className="w-4 h-4 shrink-0" /> },
     { id: 'maintenance', label: 'Maintenance', icon: <Wrench className="w-4 h-4 shrink-0" />, badge: activeMaintenanceCount },
     { id: 'staff', label: 'Crew & Shifts', icon: <Users className="w-4 h-4 shrink-0" /> },

@@ -631,6 +631,46 @@ export const API_ENDPOINT_GUIDES: ApiEndpointGuide[] = [
     tsExample: `// Configure in Stripe Dashboard -> Developers -> Webhooks:\n// Endpoint URL: https://your-domain.com/api/billing/webhook`,
   },
   {
+    id: 'billing-webhook-metrics',
+    tag: 'Billing & Stripe',
+    method: 'GET',
+    path: '/api/billing/webhook-metrics',
+    summary: 'Real-time 24h Stripe webhook health metrics & SSE stream',
+    description:
+      'Returns aggregated 24-hour Stripe webhook counts (processed vs. failed vs. deduplicated), delivery success rate, hourly breakdown buckets, average processing latency, and recent delivery logs. Append /stream for live Server-Sent Events.',
+    auth: 'bearer',
+    authDetail: 'Firebase ID Token (Admin / Production Manager / Finance & Billing)',
+    queryParams: [
+      {
+        name: 'orgId',
+        type: 'string',
+        required: true,
+        description: 'Active organization workspace ID',
+      },
+    ],
+    responseExample: JSON.stringify(
+      {
+        windowHours: 24,
+        healthState: 'healthy',
+        processed24h: 18,
+        failed24h: 1,
+        deduplicated24h: 2,
+        total24h: 21,
+        successRate24h: 94.7,
+        avgLatencyMs24h: 42,
+      },
+      null,
+      2
+    ),
+    statusCodes: [
+      { code: 200, meaning: '24h webhook metrics payload or SSE stream returned' },
+      { code: 401, meaning: 'Missing or invalid Firebase ID token' },
+      { code: 403, meaning: 'User lacks Admin, Production Manager, or Finance role' },
+    ],
+    curlExample: `curl -sS "https://your-domain.com/api/billing/webhook-metrics?orgId=org-123" \\\n  -H "Authorization: Bearer $FIREBASE_ID_TOKEN"`,
+    tsExample: `const res = await fetch(\`/api/billing/webhook-metrics/stream?orgId=\${encodeURIComponent(orgId)}\`, {\n  headers: { Authorization: \`Bearer \${idToken}\` },\n});`,
+  },
+  {
     id: 'gemini-chat',
     tag: 'Gemini AI',
     method: 'POST',
@@ -681,6 +721,91 @@ export const API_ENDPOINT_GUIDES: ApiEndpointGuide[] = [
     stream: false,
   }),
 });`,
+  },
+  {
+    id: 'gemini-decide',
+    tag: 'Gemini AI',
+    method: 'POST',
+    path: '/api/gemini/decide',
+    summary: 'Calibrated yes/no, categorization & rubric scoring (Gemini Decision 1)',
+    description:
+      'Invokes ai.decisions.create with bare model "gemini-decision-1" (v1beta client) to return calibrated noul (Yes/No probability), choice (single-select probabilities), and score (ordered rubric) answers with zero output tokens.',
+    auth: 'bearer',
+    authDetail: 'Firebase ID Token',
+    rateLimit: '30 req / 60s per user',
+    requestBodyExample: JSON.stringify(
+      {
+        inputText: 'Venue ballroom inquiry with 24ft LED wall and 12h turnaround.',
+        questions: {
+          go_bid: {
+            type: 'noul',
+            instructions: 'Should we bid on this production?',
+          },
+        },
+      },
+      null,
+      2
+    ),
+    responseExample: JSON.stringify(
+      {
+        model: 'gemini-decision-1',
+        answers: {
+          go_bid: { type: 'noul', noul: 0.91, confidence: 0.91 },
+        },
+      },
+      null,
+      2
+    ),
+    statusCodes: [
+      { code: 200, meaning: 'Calibrated Decisions API probabilities returned' },
+      { code: 400, meaning: 'Missing input or invalid question schema' },
+      { code: 401, meaning: 'Missing Firebase token or GEMINI_API_KEY' },
+    ],
+    curlExample: `curl -X POST https://your-domain.com/api/gemini/decide \\\n  -H "Authorization: Bearer $FIREBASE_ID_TOKEN" \\\n  -H "Content-Type: application/json" \\\n  -d '{"inputText":"...","questions":{"go_bid":{"type":"noul","instructions":"Should we bid?"}}}'`,
+    tsExample: `const res = await fetch('/api/gemini/decide', {\n  method: 'POST',\n  headers: { Authorization: \`Bearer \${idToken}\`, 'Content-Type': 'application/json' },\n  body: JSON.stringify({ inputText, questions }),\n});`,
+  },
+  {
+    id: 'gemini-analyze-document',
+    tag: 'Gemini AI',
+    method: 'POST',
+    path: '/api/gemini/analyze-document',
+    summary: 'Document & Office file analysis + grounded Q&A (gemini-4-hydrogen)',
+    description:
+      'Accepts PDF (.pdf), Word (.docx), Excel (.xlsx), and PowerPoint (.pptx) files via inlineData (or Gemini Files API for large uploads), returning executive summaries, key points, structured entity extraction, metrics, action items, and grounded Q&A.',
+    auth: 'bearer',
+    authDetail: 'Firebase ID Token',
+    rateLimit: '30 req / 60s per user',
+    requestBodyExample: JSON.stringify(
+      {
+        mode: 'analyze',
+        fileName: 'keynote_tech_spec.pdf',
+        mimeType: 'application/pdf',
+        fileBase64: '<base64>',
+      },
+      null,
+      2
+    ),
+    responseExample: JSON.stringify(
+      {
+        model: 'gemini-4-hydrogen',
+        uploadMethod: 'inlineData',
+        analysis: {
+          documentTitle: 'Keynote AV Tech Spec',
+          documentCategory: 'Production Spec',
+          executiveSummary: 'Multi-room corporate summit AV specification...',
+          keyPoints: ['Dual 24ft LED walls', 'Dante 64ch audio backbone'],
+        },
+      },
+      null,
+      2
+    ),
+    statusCodes: [
+      { code: 200, meaning: 'Structured extraction or grounded Q&A answer returned' },
+      { code: 400, meaning: 'Unsupported file type or missing document payload' },
+      { code: 401, meaning: 'Missing Firebase token or GEMINI_API_KEY' },
+    ],
+    curlExample: `curl -X POST https://your-domain.com/api/gemini/analyze-document \\\n  -H "Authorization: Bearer $FIREBASE_ID_TOKEN" \\\n  -H "Content-Type: application/json" \\\n  -d '{"mode":"analyze","fileName":"spec.docx","mimeType":"application/vnd.openxmlformats-officedocument.wordprocessingml.document","fileBase64":"..."}'`,
+    tsExample: `const res = await fetch('/api/gemini/analyze-document', {\n  method: 'POST',\n  headers: { Authorization: \`Bearer \${idToken}\`, 'Content-Type': 'application/json' },\n  body: JSON.stringify({ mode: 'analyze', fileName, mimeType, fileBase64 }),\n});`,
   },
   {
     id: 'openrouter-chat',

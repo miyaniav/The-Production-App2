@@ -98,18 +98,23 @@ export const GeminiChat: React.FC<GeminiChatProps> = ({ isDrawer = false, onClos
       textareaRef.current.style.height = 'auto';
     }
 
-    let sessionId = activeChatSessionId;
-    if (!sessionId || !activeSession) {
+    let targetSession = activeSession;
+    let sessionId = activeSession?.id || activeChatSessionId;
+    if (!sessionId || !targetSession) {
       const newSession = await createChatSession({
         model: selectedModel,
         rolePreset: CHAT_ROLE_PRESETS.find((p) => p.id === selectedRolePresetId)?.name,
         systemInstruction: customSystemPrompt,
       });
+      targetSession = newSession;
       sessionId = newSession.id;
     }
 
     try {
-      await sendMessageToGemini(sessionId, text, { useSearchGrounding });
+      await sendMessageToGemini(sessionId, text, {
+        useSearchGrounding,
+        session: targetSession,
+      });
     } catch (err) {
       console.error('Failed to send message:', err);
     }

@@ -39,6 +39,21 @@ export const stripeWebhookEvents = pgTable('stripe_webhook_events', {
   processedAt: timestamp('processed_at').notNull().defaultNow(),
 });
 
+// Durable 24h+ telemetry log for Stripe webhook processing health & delivery outcomes.
+export const stripeWebhookLogs = pgTable('stripe_webhook_logs', {
+  id: text('id').primaryKey(),
+  eventId: text('event_id'),
+  eventType: text('event_type').notNull(),
+  status: text('status').notNull(), // 'processed' | 'failed' | 'deduplicated'
+  orgId: text('org_id'),
+  subscriptionStatus: text('subscription_status'),
+  httpStatus: integer('http_status').notNull().default(200),
+  latencyMs: integer('latency_ms').notNull().default(0),
+  errorMessage: text('error_message'),
+  endpointPath: text('endpoint_path'),
+  createdAt: timestamp('created_at').defaultNow().notNull(),
+});
+
 // Users table (maps Firebase Auth UID to relational record)
 export const users = pgTable('users', {
   id: serial('id').primaryKey(),

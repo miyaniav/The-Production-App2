@@ -1,13 +1,11 @@
 import dotenv from 'dotenv';
 import express from 'express';
+import http from 'http';
 import path from 'path';
 import { fileURLToPath } from 'url';
-import { enableFirebaseTelemetry } from '@genkit-ai/firebase';
 
 // Load local backend secrets while keeping platform-provided environment values authoritative.
 dotenv.config({ path: ['.env.local', '.env'] });
-
-enableFirebaseTelemetry();
 
 const { app } = await import('./backend/app.ts');
 
@@ -22,6 +20,8 @@ async function startServer() {
     portArg ||
     (process.env.PORT && process.env.PORT !== '8080' ? Number(process.env.PORT) : 3000);
 
+  const server = http.createServer(app);
+
   // Explicitly serve self-hosted jgraph/drawio webapp before Vite/SPA wildcard fallbacks
   const drawioDir = path.resolve(
     __dirname,
@@ -31,9 +31,29 @@ async function startServer() {
 
   // In development, hook Vite middleware lazily
   if (process.env.NODE_ENV !== 'production') {
+    const hmrDisabled = process.env.DISABLE_HMR === 'true';
     const { createServer: createViteServer } = await import('vite');
     const vite = await createViteServer({
-      server: { middlewareMode: true },
+      server: {
+        middlewareMode: true,
+        ...(hmrDisabled ? { hmr: false, ws: false } : { ws: { server } }),
+      },
+      plugins: [
+        {
+          name: 'aistudio-safe-hmr-client',
+          enforce: 'post',
+          transform(code, id) {
+            if (!id.includes('vite/dist/client/client.mjs')) return null;
+            if (hmrDisabled) {
+              return code.replace('transport.connect(createHMRHandler(handleMessage));', 'void 0;');
+            }
+            return code.replace(
+              'transport.connect(createHMRHandler(handleMessage));',
+              'Promise.resolve(transport.connect(createHMRHandler(handleMessage))).catch(() => {});'
+            );
+          },
+        },
+      ],
       appType: 'spa',
     });
     app.use(vite.middlewares);
@@ -46,7 +66,7 @@ async function startServer() {
     });
   }
 
-  const server = app.listen(PORT, '0.0.0.0', () => {
+  server.listen(PORT, '0.0.0.0', () => {
     console.log(`Server listening on http://0.0.0.0:${PORT}`);
   });
 

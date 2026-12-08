@@ -1,6 +1,6 @@
 import { Router, Request, Response } from 'express';
 import { Type } from '@google/genai';
-import { getGeminiClient, parseGeminiError } from '../lib/gemini.ts';
+import { getDecisionsClient, getGeminiClient, parseGeminiError } from '../lib/gemini.ts';
 import {
   createOpenRouterChatCompletion,
   isOpenRouterModel,
@@ -1021,6 +1021,488 @@ Return valid JSON matching the schema.`;
       console.error('Gemini rental agreement generation error:', parsedErr.message);
     } else {
       console.warn(`Gemini rental agreement rejected (${parsedErr.status}):`, parsedErr.message);
+    }
+    return res.status(parsedErr.status).json({
+      error: parsedErr.message,
+      details: parsedErr.details,
+    });
+  }
+});
+
+// ==================== GEMINI DECISION 1: SORT, SCORE & DECIDE ====================
+
+const DECISION_KEY_RE = /^[A-Za-z0-9_-]{1,64}$/;
+const DECISION_ATTACHMENT_MIMES = new Set([
+  'application/pdf',
+  'image/png',
+  'image/jpeg',
+  'image/webp',
+]);
+
+geminiRouter.post('/decide', async (req: Request, res: Response) => {
+  try {
+    const { inputText, attachment, questions } = req.body || {};
+
+    const inputBlocks: any[] = [];
+    if (typeof inputText === 'string' && inputText.trim().length > 0) {
+      inputBlocks.push({
+        type: 'text',
+        text: inputText.trim().slice(0, 120_000),
+      });
+    }
+
+    if (attachment && typeof attachment === 'object' && typeof attachment.dataBase64 === 'string') {
+      const attMime = String(attachment.mimeType || '').trim().toLowerCase();
+      if (!DECISION_ATTACHMENT_MIMES.has(attMime)) {
+        return res.status(400).json({
+          error: 'Decision attachment must be a PDF, PNG, JPEG, or WEBP file.',
+        });
+      }
+      const rawB64 = attachment.dataBase64.includes('base64,')
+        ? attachment.dataBase64.split('base64,').pop() || ''
+        : attachment.dataBase64.trim();
+
+      if (!rawB64 || rawB64.length > 20_000_000) {
+        return res.status(400).json({
+          error: 'Decision attachment is empty or exceeds the size limit.',
+        });
+      }
+
+      if (attMime === 'application/pdf') {
+        inputBlocks.push({
+          type: 'document',
+          data: rawB64,
+          mime_type: 'application/pdf',
+        });
+      } else {
+        inputBlocks.push({
+          type: 'image',
+          data: rawB64,
+          mime_type: attMime,
+          resolution: 'medium',
+        });
+      }
+    }
+
+    if (inputBlocks.length === 0) {
+      return res.status(400).json({
+        error: 'Provide evaluation text, JSON context, or a PDF/image attachment.',
+      });
+    }
+
+    if (!questions || typeof questions !== 'object' || Array.isArray(questions)) {
+      return res.status(400).json({
+        error: 'A questions map is required for Decisions evaluation.',
+      });
+    }
+
+    const questionEntries = Object.entries(questions);
+    if (questionEntries.length === 0 || questionEntries.length > 100) {
+      return res.status(400).json({
+        error: 'Provide between 1 and 100 evaluation questions.',
+      });
+    }
+
+    const sanitizedQuestions: Record<string, any> = {};
+
+    for (const [key, rawQuestion] of questionEntries) {
+      if (!DECISION_KEY_RE.test(key)) {
+        return res.status(400).json({
+          error: `Invalid question key "${key}". Keys must match [A-Za-z0-9_-]{1,64}.`,
+        });
+      }
+      if (!rawQuestion || typeof rawQuestion !== 'object') {
+        return res.status(400).json({ error: `Invalid configuration for question "${key}".` });
+      }
+      const q = rawQuestion as any;
+      const instructions = typeof q.instructions === 'string' ? q.instructions.trim() : '';
+      if (!instructions) {
+        return res.status(400).json({
+          error: `Question "${key}" requires non-empty instructions.`,
+        });
+      }
+
+      if (q.type === 'noul') {
+        const trueDesc =
+          typeof q.criteria?.true_description === 'string'
+            ? q.criteria.true_description.trim()
+            : '';
+        const falseDesc =
+          typeof q.criteria?.false_description === 'string'
+            ? q.criteria.false_description.trim()
+            : '';
+        sanitizedQuestions[key] = {
+          type: 'noul',
+          instructions: instructions.slice(0, 1000),
+          ...(trueDesc || falseDesc
+            ? {
+                criteria: {
+                  ...(trueDesc ? { true_description: trueDesc.slice(0, 500) } : {}),
+                  ...(falseDesc ? { false_description: falseDesc.slice(0, 500) } : {}),
+                },
+              }
+            : {}),
+        };
+      } else if (q.type === 'choice') {
+        if (!q.criteria || typeof q.criteria !== 'object' || Array.isArray(q.criteria)) {
+          return res.status(400).json({
+            error: `Choice question "${key}" requires a criteria map of options.`,
+          });
+        }
+        const optionPairs = Object.entries(q.criteria)
+          .map(([optKey, desc]) => [String(optKey).trim(), String(desc ?? '').trim()] as const)
+          .filter(([optKey]) => optKey.length > 0);
+
+        if (optionPairs.length < 2 || optionPairs.length > 255) {
+          return res.status(400).json({
+            error: `Choice question "${key}" requires between 2 and 255 options.`,
+          });
+        }
+        const criteriaMap: Record<string, string> = {};
+        for (const [optKey, desc] of optionPairs) {
+          criteriaMap[optKey.slice(0, 64)] = desc.slice(0, 500);
+        }
+        sanitizedQuestions[key] = {
+          type: 'choice',
+          instructions: instructions.slice(0, 1000),
+          criteria: criteriaMap,
+        };
+      } else if (q.type === 'score') {
+        if (!Array.isArray(q.criteria)) {
+          return res.status(400).json({
+            error: `Score question "${key}" requires an ordered array of rubric level descriptions.`,
+          });
+        }
+        const levels = q.criteria
+          .map((item: unknown) => String(item ?? '').trim())
+          .filter(Boolean)
+          .slice(0, 255);
+        if (levels.length < 2) {
+          return res.status(400).json({
+            error: `Score question "${key}" requires at least 2 rubric levels.`,
+          });
+        }
+        sanitizedQuestions[key] = {
+          type: 'score',
+          instructions: instructions.slice(0, 1000),
+          criteria: levels.map((lvl: string) => lvl.slice(0, 500)),
+        };
+      } else {
+        return res.status(400).json({
+          error: `Unsupported question type "${String(q.type)}" for "${key}". Use noul, choice, or score.`,
+        });
+      }
+    }
+
+    const decisionsAi = getDecisionsClient();
+    const result = await decisionsAi.decisions.create({
+      model: 'gemini-decision-1',
+      input: inputBlocks,
+      questions: sanitizedQuestions,
+    });
+
+    if (!result.answers) {
+      return res.status(400).json({
+        error:
+          result.prompt_feedback?.block_reason ||
+          'Decision evaluation returned no answers for the provided input.',
+        promptFeedback: result.prompt_feedback || null,
+      });
+    }
+
+    return res.json({
+      model: 'gemini-decision-1',
+      answers: result.answers,
+      usage: result.usage || null,
+    });
+  } catch (error: any) {
+    const parsedErr = parseGeminiError(error, 'Failed to evaluate input with Gemini Decision 1.');
+    if (parsedErr.status >= 500) {
+      console.error('Gemini Decisions API error:', parsedErr.message);
+    } else {
+      console.warn(`Gemini Decisions API rejected (${parsedErr.status}):`, parsedErr.message);
+    }
+    return res.status(parsedErr.status).json({
+      error: parsedErr.message,
+      details: parsedErr.details,
+    });
+  }
+});
+
+// ==================== GEMINI 4 HYDROGEN: ANALYZE DOCS & FILES ====================
+
+const DOCUMENT_MIME_BY_EXTENSION: Record<string, string> = {
+  '.pdf': 'application/pdf',
+  '.docx': 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+  '.xlsx': 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+  '.pptx': 'application/vnd.openxmlformats-officedocument.presentationml.presentation',
+  '.txt': 'text/plain',
+  '.md': 'text/markdown',
+  '.csv': 'text/csv',
+  '.json': 'application/json',
+};
+
+const SUPPORTED_DOC_MIMES = new Set(Object.values(DOCUMENT_MIME_BY_EXTENSION));
+const INLINE_DOC_MAX_BYTES = 12 * 1024 * 1024; // 12 MB inlineData; larger files use Gemini Files API
+const UPLOAD_DOC_MAX_BYTES = 26 * 1024 * 1024; // 26 MB safety cap for base64 payload
+
+function resolveDocumentMimeType(rawMime: unknown, fileName: string): string {
+  const normalized = typeof rawMime === 'string' ? rawMime.trim().toLowerCase() : '';
+  if (SUPPORTED_DOC_MIMES.has(normalized)) return normalized;
+  const extMatch = fileName.toLowerCase().match(/(\.[a-z0-9]+)$/);
+  if (extMatch && DOCUMENT_MIME_BY_EXTENSION[extMatch[1]]) {
+    return DOCUMENT_MIME_BY_EXTENSION[extMatch[1]];
+  }
+  return normalized;
+}
+
+geminiRouter.post('/analyze-document', async (req: Request, res: Response) => {
+  try {
+    const {
+      mode = 'analyze',
+      fileName,
+      mimeType,
+      fileBase64,
+      fileUri,
+      focusPrompt,
+      question,
+      history,
+    } = req.body || {};
+
+    const safeFileName =
+      typeof fileName === 'string' && fileName.trim() ? fileName.trim().slice(0, 200) : 'document';
+    const resolvedMime = resolveDocumentMimeType(mimeType, safeFileName);
+
+    if (!SUPPORTED_DOC_MIMES.has(resolvedMime)) {
+      return res.status(400).json({
+        error:
+          'Unsupported document format. Please upload a PDF (.pdf), Word (.docx), Excel (.xlsx), PowerPoint (.pptx), CSV, TXT, or Markdown file.',
+      });
+    }
+
+    const ai = getGeminiClient();
+    let docPart: any = null;
+    let activeFileUri: string | null =
+      typeof fileUri === 'string' && fileUri.startsWith('https://') ? fileUri : null;
+    let uploadMethod: 'inlineData' | 'filesApi' = activeFileUri ? 'filesApi' : 'inlineData';
+
+    if (activeFileUri) {
+      docPart = {
+        fileData: {
+          fileUri: activeFileUri,
+          mimeType: resolvedMime,
+        },
+      };
+    } else {
+      if (typeof fileBase64 !== 'string' || !fileBase64.trim()) {
+        return res.status(400).json({
+          error: 'Uploaded document payload is required.',
+        });
+      }
+      const rawBase64 = fileBase64.includes('base64,')
+        ? fileBase64.split('base64,').pop() || ''
+        : fileBase64.trim();
+      const buffer = Buffer.from(rawBase64, 'base64');
+
+      if (!buffer.length || buffer.length > UPLOAD_DOC_MAX_BYTES) {
+        return res.status(400).json({
+          error: 'Document is empty or exceeds the 26 MB upload limit.',
+        });
+      }
+
+      if (buffer.length <= INLINE_DOC_MAX_BYTES) {
+        uploadMethod = 'inlineData';
+        docPart = {
+          inlineData: {
+            mimeType: resolvedMime,
+            data: rawBase64,
+          },
+        };
+      } else {
+        uploadMethod = 'filesApi';
+        const uploaded = await ai.files.upload({
+          file: new Blob([buffer], { type: resolvedMime }),
+          config: {
+            mimeType: resolvedMime,
+            displayName: safeFileName,
+          },
+        });
+
+        let readyFile = uploaded;
+        for (let attempt = 0; attempt < 15; attempt++) {
+          if (readyFile.state !== 'PROCESSING' || !readyFile.name) break;
+          await new Promise((resolve) => setTimeout(resolve, 1000));
+          readyFile = await ai.files.get({ name: readyFile.name });
+        }
+
+        if (!readyFile.uri || readyFile.state === 'FAILED') {
+          return res.status(502).json({
+            error: 'Gemini Files API failed to process the large uploaded file.',
+          });
+        }
+
+        activeFileUri = readyFile.uri;
+        docPart = {
+          fileData: {
+            fileUri: readyFile.uri,
+            mimeType: readyFile.mimeType || resolvedMime,
+          },
+        };
+      }
+    }
+
+    if (mode === 'qa') {
+      const userQuestion = typeof question === 'string' ? question.trim() : '';
+      if (!userQuestion) {
+        return res.status(400).json({
+          error: 'A question is required for document Q&A.',
+        });
+      }
+
+      const safeHistory = Array.isArray(history)
+        ? history.slice(-8).map((turn: any) => ({
+            role: turn?.role === 'model' ? 'model' : 'user',
+            parts: [{ text: String(turn?.content || '').slice(0, 8000) }],
+          }))
+        : [];
+
+      const contents = [
+        {
+          role: 'user',
+          parts: [
+            docPart,
+            {
+              text: `Reference document attached: "${safeFileName}" (${resolvedMime}). Answer all questions strictly grounded in this uploaded file.`,
+            },
+          ],
+        },
+        ...safeHistory,
+        {
+          role: 'user',
+          parts: [{ text: userQuestion.slice(0, 6000) }],
+        },
+      ];
+
+      const qaResponse = await ai.models.generateContent({
+        model: 'gemini-4-hydrogen',
+        contents,
+        config: {
+          systemInstruction:
+            'You are an enterprise AV production document analyst. Answer questions strictly and accurately using the attached file. Cite specific sections, tables, slide numbers, dates, or figures present in the document. If a detail is not present in the file, state that explicitly.',
+        },
+      });
+
+      return res.json({
+        model: 'gemini-4-hydrogen',
+        uploadMethod,
+        fileUri: activeFileUri,
+        answer: qaResponse.text || '',
+      });
+    }
+
+    const focusText =
+      typeof focusPrompt === 'string' && focusPrompt.trim()
+        ? `\nSpecific analyst focus requested: ${focusPrompt.trim().slice(0, 1500)}`
+        : '';
+
+    const analysisPrompt = `Analyze the attached file "${safeFileName}" (${resolvedMime}) thoroughly.
+Extract key points, structured entities (dates, parties, venues, specs, gear counts, financial figures, contract terms), important quantitative metrics/tables, and concrete action items strictly grounded in the file contents.${focusText}`;
+
+    const analysisSchema = {
+      type: Type.OBJECT,
+      properties: {
+        documentTitle: { type: Type.STRING },
+        documentCategory: { type: Type.STRING },
+        executiveSummary: { type: Type.STRING },
+        keyPoints: {
+          type: Type.ARRAY,
+          items: { type: Type.STRING },
+        },
+        structuredEntities: {
+          type: Type.ARRAY,
+          items: {
+            type: Type.OBJECT,
+            properties: {
+              category: { type: Type.STRING },
+              label: { type: Type.STRING },
+              value: { type: Type.STRING },
+            },
+            required: ['category', 'label', 'value'],
+          },
+        },
+        metricsAndFigures: {
+          type: Type.ARRAY,
+          items: {
+            type: Type.OBJECT,
+            properties: {
+              metricName: { type: Type.STRING },
+              value: { type: Type.STRING },
+              context: { type: Type.STRING },
+            },
+            required: ['metricName', 'value', 'context'],
+          },
+        },
+        actionItems: {
+          type: Type.ARRAY,
+          items: {
+            type: Type.OBJECT,
+            properties: {
+              task: { type: Type.STRING },
+              owner: { type: Type.STRING },
+              priority: { type: Type.STRING },
+            },
+            required: ['task', 'owner', 'priority'],
+          },
+        },
+      },
+      required: [
+        'documentTitle',
+        'documentCategory',
+        'executiveSummary',
+        'keyPoints',
+        'structuredEntities',
+        'metricsAndFigures',
+        'actionItems',
+      ],
+    };
+
+    const response = await ai.models.generateContent({
+      model: 'gemini-4-hydrogen',
+      contents: [
+        {
+          role: 'user',
+          parts: [docPart, { text: analysisPrompt }],
+        },
+      ],
+      config: {
+        responseMimeType: 'application/json',
+        responseSchema: analysisSchema,
+      },
+    });
+
+    const rawText = response.text || '';
+    if (!rawText) {
+      return res.status(502).json({
+        error: 'Gemini returned an empty response for document analysis.',
+      });
+    }
+
+    const analysis = JSON.parse(rawText);
+
+    return res.json({
+      model: 'gemini-4-hydrogen',
+      uploadMethod,
+      fileUri: activeFileUri,
+      fileName: safeFileName,
+      mimeType: resolvedMime,
+      analysis,
+    });
+  } catch (error: any) {
+    const parsedErr = parseGeminiError(error, 'Failed to analyze uploaded document with Gemini.');
+    if (parsedErr.status >= 500) {
+      console.error('Gemini document analysis error:', parsedErr.message);
+    } else {
+      console.warn(`Gemini document analysis rejected (${parsedErr.status}):`, parsedErr.message);
     }
     return res.status(parsedErr.status).json({
       error: parsedErr.message,

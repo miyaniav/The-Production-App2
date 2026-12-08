@@ -16,6 +16,8 @@ import { QuotePrintView } from './components/QuotePrintView';
 import { InvoicePrintView } from './components/InvoicePrintView';
 import { SettingsModal } from './components/SettingsModal';
 import { GeminiChat } from './components/GeminiChat';
+import { DecisionsTriagePanel } from './components/DecisionsTriagePanel';
+import { DocumentAnalyzerPanel } from './components/DocumentAnalyzerPanel';
 import { DrawioStudio } from './components/DrawioStudio';
 import { HomePage } from './components/HomePage';
 import { LoginPage } from './components/LoginPage';
@@ -174,6 +176,10 @@ const DashboardWorkspace: React.FC<DashboardWorkspaceProps> = ({
               {activeTab === 'diagrams' && <DrawioStudio />}
 
               {activeTab === 'chat' && <GeminiChat />}
+
+              {activeTab === 'decisions' && <DecisionsTriagePanel />}
+
+              {activeTab === 'doc-analyzer' && <DocumentAnalyzerPanel />}
 
               {activeTab === 'invoices' && <InvoicesManager />}
 

@@ -10,12 +10,19 @@ import {
 import {
   findOrganizationByStripeCustomer,
   getOrganizationRecord,
-  isWebhookEventProcessed,
+  getWebhookHealthMetrics24h,
   listAdminOrganizationsForUid,
-  markWebhookEventProcessed,
   ServerOrgRecord,
   upsertOrganizationRecord,
+  webhookTelemetryEmitter,
 } from '../services/billingStore.ts';
+import {
+  applySubscriptionToOrg,
+  buildUpdatedRecordFromSubscription,
+  getStripeClient,
+  getStripeConfigIssue,
+  getStripePriceId,
+} from '../services/stripeSync.ts';
 import {
   BillingInterval,
   getPlanDefinition,
@@ -29,49 +36,7 @@ import {
 } from '../../src/config/plans.ts';
 
 export const billingRouter = Router();
-
-let cachedStripeClient: Stripe | null = null;
-let cachedStripeKey: string | null = null;
-
-export function getStripeConfigIssue(): string | null {
-  const key = process.env.STRIPE_SECRET_KEY?.trim() || '';
-  if (!key || key === 'sk_live_or_test_...') {
-    return null;
-  }
-  if (key.startsWith('mk_')) {
-    return 'STRIPE_SECRET_KEY is set to a Stripe API key ID (mk_...) instead of the secret key. Copy a Secret key (sk_test_... or sk_live_...) or Restricted key (rk_...) from Stripe Dashboard -> API keys and update STRIPE_SECRET_KEY in Settings -> Secrets.';
-  }
-  if (key.startsWith('pk_')) {
-    return 'STRIPE_SECRET_KEY is set to a Publishable key (pk_...). Use a Secret key (sk_test_... or sk_live_...) or Restricted key (rk_...) in Settings -> Secrets.';
-  }
-  if (!/^(sk|rk)_[A-Za-z0-9_-]{10,}$/.test(key)) {
-    return 'STRIPE_SECRET_KEY must be a valid Stripe Secret key (sk_...) or Restricted key (rk_...). Update STRIPE_SECRET_KEY in Settings -> Secrets.';
-  }
-  return null;
-}
-
-export function getStripeClient(): Stripe | null {
-  const key = process.env.STRIPE_SECRET_KEY?.trim() || '';
-  if (!key || key === 'sk_live_or_test_...' || getStripeConfigIssue()) {
-    cachedStripeClient = null;
-    cachedStripeKey = null;
-    return null;
-  }
-  if (!cachedStripeClient || cachedStripeKey !== key) {
-    cachedStripeClient = new Stripe(key);
-    cachedStripeKey = key;
-  }
-  return cachedStripeClient;
-}
-
-function getStripePriceId(tier: PlanTier, interval: BillingInterval): string | null {
-  const envKey = `STRIPE_PRICE_${tier.toUpperCase()}_${interval.toUpperCase()}`;
-  const value = process.env[envKey]?.trim();
-  if (!value || !/^price_[A-Za-z0-9]+$/.test(value)) {
-    return null;
-  }
-  return value;
-}
+export { getStripeClient, getStripeConfigIssue };
 
 function resolveSafeReturnOrigin(req: Request): string | null {
   const configuredAppUrl = process.env.APP_URL?.trim();
@@ -148,29 +113,12 @@ async function findStripeCustomerForOrg(
       query: `metadata['orgId']:'${orgId}'`,
       limit: 1,
     });
-    const found = search.data.find((c) => !('deleted' in c && c.deleted));
+    const found = search.data.find(
+      (c) => (c as unknown as { deleted?: boolean }).deleted !== true
+    );
     return found || null;
   } catch {
     return null;
-  }
-}
-
-function mapStripeStatus(rawStatus: string | undefined | null): SubscriptionStatus {
-  switch (rawStatus) {
-    case 'active':
-      return 'active';
-    case 'trialing':
-      return 'trialing';
-    case 'past_due':
-    case 'unpaid':
-    case 'incomplete':
-      return 'past_due';
-    case 'canceled':
-    case 'incomplete_expired':
-    case 'paused':
-      return 'canceled';
-    default:
-      return 'trialing';
   }
 }
 
@@ -190,7 +138,8 @@ function sanitizeOrgBillingResponse(org: ServerOrgRecord) {
     currentPeriodEnd: org.currentPeriodEnd,
     cancelAtPeriodEnd: org.cancelAtPeriodEnd,
     hasStripeCustomer: Boolean(org.stripeCustomerId),
-    hasActiveSubscription: Boolean(org.stripeSubscriptionId),
+    hasActiveSubscription:
+      Boolean(org.stripeSubscriptionId) && org.subscriptionStatus !== 'canceled',
     features: {
       aiAssistantIncluded: plan.aiAssistantIncluded,
       googleWorkspaceSyncIncluded: plan.googleWorkspaceSyncIncluded,
@@ -200,122 +149,6 @@ function sanitizeOrgBillingResponse(org: ServerOrgRecord) {
     },
     updatedAt: org.updatedAt,
   };
-}
-
-function extractSubscriptionPeriodEnd(sub: Stripe.Subscription): string | null {
-  const firstItemEnd = sub.items?.data?.[0]?.current_period_end;
-  const rawEnd = firstItemEnd || (sub as any).current_period_end || sub.trial_end;
-  if (typeof rawEnd === 'number' && rawEnd > 0) {
-    return new Date(rawEnd * 1000).toISOString();
-  }
-  return null;
-}
-
-function inferTierFromSubscription(sub: Stripe.Subscription, fallback: PlanTier): PlanTier {
-  const metaTier = sub.metadata?.planTier;
-  if (isValidPlanTier(metaTier)) return metaTier;
-
-  const price = sub.items?.data?.[0]?.price;
-  const priceMetaTier = price?.metadata?.planTier;
-  if (isValidPlanTier(priceMetaTier)) return priceMetaTier;
-
-  if (typeof price?.lookup_key === 'string') {
-    const match = price.lookup_key.match(/^stagegrid_av_(starter|studio|enterprise)_(monthly|annual)$/);
-    if (match && isValidPlanTier(match[1])) {
-      return match[1];
-    }
-  }
-
-  const priceId = price?.id;
-  if (priceId) {
-    for (const tier of ['starter', 'studio', 'enterprise'] as PlanTier[]) {
-      if (
-        getStripePriceId(tier, 'monthly') === priceId ||
-        getStripePriceId(tier, 'annual') === priceId
-      ) {
-        return tier;
-      }
-    }
-  }
-  return fallback;
-}
-
-function inferIntervalFromSubscription(
-  sub: Stripe.Subscription,
-  fallback: BillingInterval
-): BillingInterval {
-  const metaInterval = sub.metadata?.billingInterval;
-  if (isValidBillingInterval(metaInterval)) return metaInterval;
-  const price = sub.items?.data?.[0]?.price;
-  const priceMetaInterval = price?.metadata?.billingInterval;
-  if (isValidBillingInterval(priceMetaInterval)) return priceMetaInterval;
-  const recurringInterval = price?.recurring?.interval;
-  if (recurringInterval === 'year') return 'annual';
-  if (recurringInterval === 'month') return 'monthly';
-  return fallback;
-}
-
-function buildUpdatedRecordFromSubscription(
-  org: ServerOrgRecord,
-  sub: Stripe.Subscription,
-  overrideTier?: PlanTier,
-  overrideInterval?: BillingInterval
-): { nextRecord: ServerOrgRecord; changed: boolean } {
-  const nextTier = overrideTier || inferTierFromSubscription(sub, org.planTier);
-  const nextInterval = overrideInterval || inferIntervalFromSubscription(sub, org.billingInterval);
-  const plan = SAAS_PLANS[nextTier];
-  const nextStatus = mapStripeStatus(sub.status);
-  const nextCustomerId =
-    typeof sub.customer === 'string' ? sub.customer : sub.customer?.id || org.stripeCustomerId || null;
-  const nextTrialEndsAt = sub.trial_end
-    ? new Date(sub.trial_end * 1000).toISOString()
-    : org.trialEndsAt;
-  const nextPeriodEnd = extractSubscriptionPeriodEnd(sub) || org.currentPeriodEnd;
-  const nextCancelAtPeriodEnd = Boolean(sub.cancel_at_period_end);
-
-  const changed =
-    org.planTier !== nextTier ||
-    org.billingInterval !== nextInterval ||
-    org.subscriptionStatus !== nextStatus ||
-    (org.stripeCustomerId || null) !== nextCustomerId ||
-    (org.stripeSubscriptionId || null) !== sub.id ||
-    org.seatLimit !== plan.seatLimit ||
-    org.activeQuotesLimit !== plan.activeQuotesLimit ||
-    (org.trialEndsAt || null) !== (nextTrialEndsAt || null) ||
-    (org.currentPeriodEnd || null) !== (nextPeriodEnd || null) ||
-    Boolean(org.cancelAtPeriodEnd) !== nextCancelAtPeriodEnd;
-
-  const nextRecord: ServerOrgRecord = {
-    ...org,
-    planTier: nextTier,
-    billingInterval: nextInterval,
-    subscriptionStatus: nextStatus,
-    stripeCustomerId: nextCustomerId,
-    stripeSubscriptionId: sub.id,
-    seatLimit: plan.seatLimit,
-    activeQuotesLimit: plan.activeQuotesLimit,
-    trialEndsAt: nextTrialEndsAt,
-    currentPeriodEnd: nextPeriodEnd,
-    cancelAtPeriodEnd: nextCancelAtPeriodEnd,
-    updatedAt: changed ? new Date().toISOString() : org.updatedAt,
-  };
-
-  return { nextRecord, changed };
-}
-
-async function applySubscriptionToOrg(
-  org: ServerOrgRecord,
-  sub: Stripe.Subscription,
-  overrideTier?: PlanTier,
-  overrideInterval?: BillingInterval
-): Promise<ServerOrgRecord> {
-  const { nextRecord } = buildUpdatedRecordFromSubscription(
-    org,
-    sub,
-    overrideTier,
-    overrideInterval
-  );
-  return upsertOrganizationRecord(nextRecord);
 }
 
 const syncRateLimiter = createRateLimiter(10, 60_000);
@@ -962,140 +795,85 @@ billingRouter.post(
   }
 );
 
-// Raw-Body Stripe Webhook Handler (mounted BEFORE express.json() in app.ts)
-export async function billingWebhookHandler(req: Request, res: Response) {
-  const stripe = getStripeClient();
-  const webhookSecret = process.env.STRIPE_WEBHOOK_SECRET?.trim();
-
-  if (!stripe || !webhookSecret) {
-    return res.status(503).json({ error: 'Stripe webhook secret not configured.' });
-  }
-
-  const signature = req.headers['stripe-signature'];
-  if (!signature || typeof signature !== 'string') {
-    return res.status(400).json({ error: 'Missing Stripe-Signature header.' });
-  }
-
-  if (!Buffer.isBuffer(req.body)) {
-    return res.status(400).json({ error: 'Webhook endpoint requires raw request body buffer.' });
-  }
-
-  let event: Stripe.Event;
-  try {
-    event = stripe.webhooks.constructEvent(req.body, signature, webhookSecret);
-  } catch (err: any) {
-    console.warn('[Stripe Webhook] Signature verification failed:', err?.message || err);
-    return res.status(400).json({ error: 'Invalid Stripe webhook signature.' });
-  }
-
-  try {
-    if (await isWebhookEventProcessed(event.id)) {
-      return res.json({ received: true, deduplicated: true });
+// Real-Time 24h Stripe Webhook Health Metrics (Snapshot)
+billingRouter.get(
+  '/webhook-metrics',
+  requireAuth,
+  requireOrgAccess(['Admin', 'Production Manager', 'Finance & Billing']),
+  async (req: AuthRequest, res: Response) => {
+    try {
+      const metrics = await getWebhookHealthMetrics24h({
+        orgId: req.org!.id,
+        stripeConfigured: Boolean(getStripeClient()),
+        webhookSecretConfigured: Boolean(process.env.STRIPE_WEBHOOK_SECRET?.trim()),
+      });
+      return res.json(metrics);
+    } catch (err: any) {
+      console.error('[Billing] Webhook metrics fetch failed:', err?.message || err);
+      return res.status(500).json({ error: 'Unable to load webhook health metrics.' });
     }
-
-    switch (event.type) {
-      case 'checkout.session.completed':
-      case 'checkout.session.async_payment_succeeded': {
-        const session = event.data.object as Stripe.Checkout.Session;
-        const orgId = session.metadata?.orgId;
-        if (isValidOrgId(orgId)) {
-          const org = await getOrganizationRecord(orgId);
-          if (org) {
-            const customerId =
-              typeof session.customer === 'string'
-                ? session.customer
-                : session.customer?.id || org.stripeCustomerId;
-            const metaTier = isValidPlanTier(session.metadata?.planTier)
-              ? session.metadata.planTier
-              : undefined;
-            const metaInterval = isValidBillingInterval(session.metadata?.billingInterval)
-              ? session.metadata.billingInterval
-              : undefined;
-
-            if (session.subscription) {
-              const sub =
-                typeof session.subscription === 'string'
-                  ? await stripe.subscriptions.retrieve(session.subscription)
-                  : session.subscription;
-              await applySubscriptionToOrg(
-                { ...org, stripeCustomerId: customerId || org.stripeCustomerId },
-                sub,
-                metaTier,
-                metaInterval
-              );
-            } else {
-              await upsertOrganizationRecord({
-                ...org,
-                stripeCustomerId: customerId || org.stripeCustomerId,
-                updatedAt: new Date().toISOString(),
-              });
-              console.warn(
-                '[Stripe Webhook] Checkout session completed without a subscription; billing status was not activated.'
-              );
-            }
-          }
-        }
-        break;
-      }
-
-      case 'customer.subscription.created':
-      case 'customer.subscription.updated':
-      case 'customer.subscription.deleted': {
-        const subscription = event.data.object as Stripe.Subscription;
-        const metaOrgId = subscription.metadata?.orgId;
-        const customerId =
-          typeof subscription.customer === 'string'
-            ? subscription.customer
-            : subscription.customer?.id || '';
-
-        const org =
-          (isValidOrgId(metaOrgId) ? await getOrganizationRecord(metaOrgId) : null) ||
-          (customerId ? await findOrganizationByStripeCustomer(customerId) : null);
-
-        if (org) {
-          await applySubscriptionToOrg(org, subscription);
-        }
-        break;
-      }
-
-      case 'invoice.payment_failed': {
-        const invoice = event.data.object as Stripe.Invoice;
-        const customerId =
-          typeof invoice.customer === 'string' ? invoice.customer : invoice.customer?.id || '';
-        const org = customerId ? await findOrganizationByStripeCustomer(customerId) : null;
-        if (org) {
-          await upsertOrganizationRecord({
-            ...org,
-            subscriptionStatus: 'past_due',
-            updatedAt: new Date().toISOString(),
-          });
-        }
-        break;
-      }
-
-      case 'invoice.paid': {
-        const invoice = event.data.object as Stripe.Invoice;
-        const customerId =
-          typeof invoice.customer === 'string' ? invoice.customer : invoice.customer?.id || '';
-        const org = customerId ? await findOrganizationByStripeCustomer(customerId) : null;
-        if (org && org.subscriptionStatus === 'past_due') {
-          await upsertOrganizationRecord({
-            ...org,
-            subscriptionStatus: 'active',
-            updatedAt: new Date().toISOString(),
-          });
-        }
-        break;
-      }
-
-      default:
-        break;
-    }
-
-    await markWebhookEventProcessed(event.id);
-    return res.json({ received: true });
-  } catch (err: any) {
-    console.error('[Stripe Webhook] Processing error:', err?.message || err);
-    return res.status(500).json({ error: 'Webhook handler error.' });
   }
-}
+);
+
+// Real-Time 24h Stripe Webhook Health Metrics (Server-Sent Events Stream)
+billingRouter.get(
+  '/webhook-metrics/stream',
+  requireAuth,
+  requireOrgAccess(['Admin', 'Production Manager', 'Finance & Billing']),
+  async (req: AuthRequest, res: Response) => {
+    const orgId = req.org!.id;
+
+    res.setHeader('Content-Type', 'text/event-stream; charset=utf-8');
+    res.setHeader('Cache-Control', 'no-cache, no-transform');
+    res.setHeader('Connection', 'keep-alive');
+    res.setHeader('X-Accel-Buffering', 'no');
+    res.flushHeaders?.();
+
+    let closed = false;
+
+    const pushMetricsSnapshot = async () => {
+      if (closed) return;
+      try {
+        const metrics = await getWebhookHealthMetrics24h({
+          orgId,
+          stripeConfigured: Boolean(getStripeClient()),
+          webhookSecretConfigured: Boolean(process.env.STRIPE_WEBHOOK_SECRET?.trim()),
+        });
+        if (!closed) {
+          res.write(`data: ${JSON.stringify(metrics)}\n\n`);
+        }
+      } catch (err: any) {
+        console.warn('[Billing] Webhook SSE snapshot push failed:', err?.message || err);
+      }
+    };
+
+    const onTelemetryUpdate = (payload?: { orgId?: string | null }) => {
+      if (closed) return;
+      if (payload?.orgId && payload.orgId !== orgId) return;
+      void pushMetricsSnapshot();
+    };
+
+    webhookTelemetryEmitter.on('update', onTelemetryUpdate);
+
+    const keepaliveTimer = setInterval(() => {
+      if (!closed) {
+        res.write(': keepalive\n\n');
+      }
+    }, 15_000);
+
+    const cleanup = () => {
+      if (closed) return;
+      closed = true;
+      clearInterval(keepaliveTimer);
+      webhookTelemetryEmitter.off('update', onTelemetryUpdate);
+      res.end();
+    };
+
+    req.on('close', cleanup);
+    res.on('close', cleanup);
+
+    await pushMetricsSnapshot();
+  }
+);
+
+export { stripeWebhookHandler as billingWebhookHandler } from './stripeWebhook.ts';

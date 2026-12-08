@@ -43,6 +43,27 @@ export function getGeminiClient(): GoogleGenAI {
   });
 }
 
+export function getDecisionsClient(): GoogleGenAI {
+  const apiKey = getGeminiApiKey();
+  if (!apiKey) {
+    const err: any = new Error(
+      'GEMINI_API_KEY is missing, a placeholder, or an unsupported OAuth token. Please configure a valid Gemini API key in Settings > Secrets.'
+    );
+    err.status = 401;
+    throw err;
+  }
+
+  return new GoogleGenAI({
+    apiKey,
+    apiVersion: 'v1beta',
+    httpOptions: {
+      headers: {
+        'User-Agent': 'aistudio-build',
+      },
+    },
+  });
+}
+
 export function parseGeminiError(error: any, fallbackMessage = 'Gemini API request failed.'): {
   status: number;
   message: string;
