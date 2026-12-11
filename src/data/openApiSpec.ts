@@ -30,7 +30,7 @@ export interface ApiEndpointGuide {
   tsExample: string;
 }
 
-export const OPENAPI_SERVER_URL = 'https://app.stagegridav.com';
+export const OPENAPI_SERVER_URL = 'https://sharegrid.shop';
 
 export const API_ENDPOINT_GUIDES: ApiEndpointGuide[] = [
   {

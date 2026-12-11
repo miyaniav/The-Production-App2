@@ -9,7 +9,7 @@
   },
   "servers": [
     {
-      "url": "https://app.stagegridav.com",
+      "url": "https://sharegrid.shop",
       "description": "Production / Cloud Run HTTPS Origin"
     },
     {

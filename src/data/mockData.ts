@@ -19,7 +19,7 @@ export const initialCompanySettings: CompanySettings = {
   address: '100 Production Way, Suite 200',
   phone: '(555) 010-4800',
   email: 'ops@stagegridav.com',
-  website: 'https://stagegridav.com',
+  website: 'https://sharegrid.shop',
   defaultTaxRate: 8.5,
   defaultDamageWaiver: 6.0,
   currencySymbol: '$',
