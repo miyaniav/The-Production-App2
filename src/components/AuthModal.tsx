@@ -11,14 +11,10 @@ import {
   ExternalLink,
   Shield,
   KeyRound,
-  Zap,
 } from 'lucide-react';
-import { USER_ROLE_DEFINITIONS } from '../types/roles';
-import { AppUser } from '../types';
 import { APP_ROUTES, navigateToPath } from '../utils/router';
 import firebaseConfig from '../../firebase-applet-config.json';
 
-const IS_PROD = import.meta.env.PROD;
 const FIREBASE_PROJECT_ID = (firebaseConfig as any).projectId || '';
 
 interface AuthModalProps {
@@ -37,8 +33,6 @@ export const AuthModal: React.FC<AuthModalProps> = ({
     signUpWithEmail,
     resetPassword,
     signInWithGoogle,
-    teamUsers,
-    switchActiveUser,
   } = useApp();
 
   const [mode, setMode] = useState<'signin' | 'signup' | 'forgot'>(defaultMode);
@@ -115,12 +109,6 @@ export const AuthModal: React.FC<AuthModalProps> = ({
     }
   };
 
-  const handleSelectCrewMember = (user: AppUser) => {
-    if (IS_PROD) return;
-    switchActiveUser(user);
-    onClose();
-  };
-
   return (
     <div className="fixed inset-0 z-50 bg-neutral-950/85 backdrop-blur-xs flex items-center justify-center p-4 overflow-y-auto">
       <div className="bg-neutral-900 border border-neutral-800 rounded-2xl max-w-lg w-full p-6 space-y-4 shadow-2xl relative my-8">
@@ -149,46 +137,6 @@ export const AuthModal: React.FC<AuthModalProps> = ({
             </p>
           </div>
         </div>
-
-        {/* Dev-only 1-Click Fast Crew Login Section */}
-        {!IS_PROD && mode === 'signin' && teamUsers.length > 0 && (
-          <div className="p-3.5 bg-neutral-950/90 rounded-xl border border-amber-500/25 space-y-2.5">
-            <div className="flex items-center justify-between">
-              <div className="flex items-center gap-1.5 text-xs font-bold text-amber-400">
-                <Zap className="w-3.5 h-3.5 fill-amber-400" />
-                <span>Dev Quick Roster Login</span>
-              </div>
-              <span className="text-[10px] font-mono text-neutral-400">Development Only</span>
-            </div>
-            <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
-              {teamUsers.slice(0, 6).map((user) => {
-                const roleDef = USER_ROLE_DEFINITIONS[user.role] || USER_ROLE_DEFINITIONS.Admin;
-                return (
-                  <button
-                    key={user.uid}
-                    type="button"
-                    onClick={() => handleSelectCrewMember(user)}
-                    className="flex flex-col text-left p-2 rounded-lg bg-neutral-900 hover:bg-neutral-800 border border-neutral-800 hover:border-amber-400/50 transition-all cursor-pointer group shadow-xs"
-                  >
-                    <div className="flex items-center gap-1.5 mb-1">
-                      <div className="w-5 h-5 rounded-full bg-amber-400/20 text-amber-300 font-bold text-[10px] flex items-center justify-center">
-                        {(user.displayName || user.email || 'U')[0].toUpperCase()}
-                      </div>
-                      <span className="text-xs font-semibold text-white group-hover:text-amber-400 truncate">
-                        {(user.displayName || user.email || 'Crew').split(' ')[0]}
-                      </span>
-                    </div>
-                    <span
-                      className={`text-[9px] font-medium px-1.5 py-0.5 rounded border ${roleDef.badgeBg} ${roleDef.badgeColor} ${roleDef.borderColor} truncate`}
-                    >
-                      {user.role}
-                    </span>
-                  </button>
-                );
-              })}
-            </div>
-          </div>
-        )}
 
         {/* Mode Switch Tabs */}
         {mode !== 'forgot' && (
@@ -266,7 +214,7 @@ export const AuthModal: React.FC<AuthModalProps> = ({
                 <input
                   type="text"
                   required
-                  placeholder="e.g. Alex Rivera"
+                  placeholder="Full Name"
                   value={displayName}
                   onChange={(e) => setDisplayName(e.target.value)}
                   className="w-full pl-9 pr-3 py-2 bg-neutral-950 border border-neutral-800 rounded-lg text-xs text-white placeholder-neutral-500 focus:outline-none focus:border-amber-400"

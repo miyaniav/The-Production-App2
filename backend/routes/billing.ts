@@ -41,13 +41,17 @@ export { getStripeClient, getStripeConfigIssue };
 function resolveSafeReturnOrigin(req: Request): string | null {
   const configuredAppUrl = process.env.APP_URL?.trim();
   const requestOrigin = typeof req.headers.origin === 'string' ? req.headers.origin.trim() : '';
+  const refererHeader = typeof req.headers.referer === 'string' ? req.headers.referer.trim() : '';
   const forwardedHostHeader = req.headers['x-forwarded-host'];
   const rawForwardedHost = Array.isArray(forwardedHostHeader)
     ? forwardedHostHeader[0]
     : forwardedHostHeader;
   const reqHost = (rawForwardedHost || req.get('host') || '').split(',')[0].trim();
 
-  const allowedSet = new Set<string>();
+  const allowedSet = new Set<string>([
+    'https://stagegrid.shop',
+    'https://www.stagegrid.shop',
+  ]);
   const extraOrigins = (process.env.ALLOWED_ORIGINS || '')
     .split(',')
     .map((s) => s.trim())
@@ -77,21 +81,57 @@ function resolveSafeReturnOrigin(req: Request): string | null {
     }
   }
 
-  if (requestOrigin) {
+  const isTrustedCandidateOrigin = (rawOrigin: string): string | null => {
+    if (!rawOrigin) return null;
     try {
-      const parsedOrigin = new URL(requestOrigin);
-      if (parsedOrigin.protocol === 'http:' || parsedOrigin.protocol === 'https:') {
-        const isSameHost = Boolean(reqHost && parsedOrigin.host === reqHost);
-        const isLocalDevelopmentOrigin =
-          process.env.NODE_ENV !== 'production' &&
-          ['localhost', '127.0.0.1'].includes(parsedOrigin.hostname);
-        if (allowedSet.has(parsedOrigin.origin) || isSameHost || isLocalDevelopmentOrigin) {
-          return parsedOrigin.origin;
-        }
+      const parsedOrigin = new URL(rawOrigin);
+      if (parsedOrigin.protocol !== 'http:' && parsedOrigin.protocol !== 'https:') {
+        return null;
+      }
+      const isSameHost = Boolean(reqHost && parsedOrigin.host === reqHost);
+      const isStageGridDomain =
+        parsedOrigin.protocol === 'https:' &&
+        (parsedOrigin.hostname === 'stagegrid.shop' ||
+          parsedOrigin.hostname.endsWith('.stagegrid.shop'));
+      const isPreviewHost =
+        process.env.NODE_ENV !== 'production' &&
+        parsedOrigin.protocol === 'https:' &&
+        parsedOrigin.hostname.endsWith('.run.app');
+      const isLocalDevelopmentOrigin =
+        process.env.NODE_ENV !== 'production' &&
+        ['localhost', '127.0.0.1'].includes(parsedOrigin.hostname);
+
+      if (
+        allowedSet.has(parsedOrigin.origin) ||
+        isSameHost ||
+        isStageGridDomain ||
+        isPreviewHost ||
+        isLocalDevelopmentOrigin
+      ) {
+        return parsedOrigin.origin;
       }
     } catch {
       // ignore invalid origin
     }
+    return null;
+  };
+
+  const trustedOrigin = isTrustedCandidateOrigin(requestOrigin);
+  if (trustedOrigin) return trustedOrigin;
+
+  if (refererHeader) {
+    try {
+      const trustedRefererOrigin = isTrustedCandidateOrigin(new URL(refererHeader).origin);
+      if (trustedRefererOrigin) return trustedRefererOrigin;
+    } catch {
+      // ignore invalid referer
+    }
+  }
+
+  const reqHostName = reqHost.split(':')[0]?.toLowerCase() || '';
+  const isLoopbackReqHost = ['localhost', '127.0.0.1', '0.0.0.0'].includes(reqHostName);
+  if (isLoopbackReqHost && configuredOrigin) {
+    return configuredOrigin;
   }
 
   if (reqHost) {
@@ -403,7 +443,10 @@ billingRouter.get('/status', requireAuth, requireOrgAccess(), async (req: AuthRe
         const session = await stripe.checkout.sessions.retrieve(sessionId, {
           expand: ['subscription'],
         });
-        if (session.metadata?.orgId === org.id) {
+        if (
+          session.metadata?.orgId === org.id ||
+          session.client_reference_id === org.id
+        ) {
           const customerId =
             typeof session.customer === 'string'
               ? session.customer
@@ -550,6 +593,13 @@ billingRouter.post(
             'Stripe rejected the configured STRIPE_SECRET_KEY. Ensure STRIPE_SECRET_KEY is an active Restricted key (rk_...) or Secret key (sk_...) in Settings -> Secrets.',
         });
       }
+      if (err?.type === 'StripePermissionError') {
+        return res.status(503).json({
+          code: 'STRIPE_KEY_PERMISSIONS',
+          error:
+            'The configured Stripe Restricted Key lacks read permissions for Customers or Subscriptions. Grant Customers & Subscriptions read permissions in Stripe Dashboard -> API keys.',
+        });
+      }
       console.error('[Billing] Manual Stripe sync failed:', err?.message || err);
       return res.status(500).json({
         error: err?.message || 'Unable to synchronize subscription status from Stripe.',
@@ -635,32 +685,38 @@ billingRouter.post(
       const unitAmountCents =
         (requestedInterval === 'annual' ? plan.annualTotalUsd : plan.monthlyPriceUsd) * 100;
 
-      const lineItem: Stripe.Checkout.SessionCreateParams.LineItem = configuredPriceId
-        ? { price: configuredPriceId, quantity: 1 }
-        : {
-            price_data: {
-              currency: 'usd',
-              product_data: {
-                name: `StageGrid AV — ${plan.name} Plan`,
-                description: plan.tagline,
-              },
-              unit_amount: unitAmountCents,
-              recurring: {
-                interval: requestedInterval === 'annual' ? 'year' : 'month',
-              },
-            },
-            quantity: 1,
-          };
+      const inlinePriceLineItem: Stripe.Checkout.SessionCreateParams.LineItem = {
+        price_data: {
+          currency: 'usd',
+          product_data: {
+            name: `StageGrid AV — ${plan.name} Plan`,
+            description: plan.tagline,
+          },
+          unit_amount: unitAmountCents,
+          recurring: {
+            interval: requestedInterval === 'annual' ? 'year' : 'month',
+          },
+        },
+        quantity: 1,
+      };
 
       const shouldOfferTrial =
         !orgRecord.stripeSubscriptionId && orgRecord.subscriptionStatus === 'trialing';
 
-      const buildCheckoutParams = (targetCustomerId: string): Stripe.Checkout.SessionCreateParams => ({
+      const buildCheckoutParams = (
+        targetCustomerId: string,
+        useInlinePrice = false
+      ): Stripe.Checkout.SessionCreateParams => ({
         mode: 'subscription',
         customer: targetCustomerId,
+        client_reference_id: orgRecord.id,
         allow_promotion_codes: true,
         billing_address_collection: 'auto',
-        line_items: [lineItem],
+        line_items: [
+          !useInlinePrice && configuredPriceId
+            ? { price: configuredPriceId, quantity: 1 }
+            : inlinePriceLineItem,
+        ],
         subscription_data: {
           ...(shouldOfferTrial ? { trial_period_days: TRIAL_PERIOD_DAYS } : {}),
           metadata: {
@@ -679,18 +735,37 @@ billingRouter.post(
         cancel_url: `${returnOrigin}/settings?tab=billing&checkout=canceled`,
       });
 
-      let session: Stripe.Checkout.Session;
-      try {
-        session = await stripe.checkout.sessions.create(buildCheckoutParams(customerId));
-      } catch (sessionErr: any) {
-        // Recover cleanly if stored stripeCustomerId belongs to another Stripe mode/account
-        if (sessionErr?.code === 'resource_missing' && sessionErr?.param === 'customer') {
-          customerId = await ensureFreshCustomer();
-          session = await stripe.checkout.sessions.create(buildCheckoutParams(customerId));
-        } else {
+      const createCheckoutWithRecovery = async (
+        targetCustomerId: string,
+        useInlinePrice = false
+      ): Promise<Stripe.Checkout.Session> => {
+        try {
+          return await stripe.checkout.sessions.create(
+            buildCheckoutParams(targetCustomerId, useInlinePrice)
+          );
+        } catch (sessionErr: any) {
+          // Recover cleanly if stored stripeCustomerId belongs to another Stripe mode/account
+          if (sessionErr?.code === 'resource_missing' && sessionErr?.param === 'customer') {
+            const freshId = await ensureFreshCustomer();
+            return createCheckoutWithRecovery(freshId, useInlinePrice);
+          }
+          // Fall back to inline price_data if configured STRIPE_PRICE_* is missing/archived/wrong mode
+          if (
+            !useInlinePrice &&
+            configuredPriceId &&
+            sessionErr?.code === 'resource_missing' &&
+            String(sessionErr?.param || '').includes('price')
+          ) {
+            console.warn(
+              `[Billing] Configured Stripe price "${configuredPriceId}" not found; falling back to inline price_data.`
+            );
+            return createCheckoutWithRecovery(targetCustomerId, true);
+          }
           throw sessionErr;
         }
-      }
+      };
+
+      const session = await createCheckoutWithRecovery(customerId);
 
       if (!session.url) {
         return res.status(502).json({ error: 'Stripe Checkout session did not return a redirect URL.' });
@@ -707,6 +782,13 @@ billingRouter.post(
           code: 'STRIPE_KEY_INVALID',
           error:
             'Stripe rejected the configured STRIPE_SECRET_KEY. Ensure STRIPE_SECRET_KEY is an active Secret key (sk_...) or Restricted key (rk_...) from Stripe Dashboard -> API keys.',
+        });
+      }
+      if (err?.type === 'StripePermissionError') {
+        return res.status(503).json({
+          code: 'STRIPE_KEY_PERMISSIONS',
+          error:
+            'The configured Stripe Restricted Key lacks write permissions for Customers or Checkout Sessions. Update permissions in Stripe Dashboard -> API keys.',
         });
       }
       console.error('[Billing] Checkout session creation failed:', err?.message || err);
@@ -762,10 +844,41 @@ billingRouter.post(
           error: 'Set APP_URL or an allowed ALLOWED_ORIGINS entry before enabling Stripe billing.',
         });
       }
-      const portalSession = await stripe.billingPortal.sessions.create({
-        customer: customerId,
-        return_url: `${returnOrigin}/settings?tab=billing`,
-      });
+      let portalSession: Stripe.BillingPortal.Session;
+      try {
+        portalSession = await stripe.billingPortal.sessions.create({
+          customer: customerId,
+          return_url: `${returnOrigin}/settings?tab=billing`,
+        });
+      } catch (portalErr: any) {
+        if (portalErr?.code === 'resource_missing' && portalErr?.param === 'customer') {
+          const recovered = await findStripeCustomerForOrg(stripe, org.id);
+          if (recovered) {
+            await upsertOrganizationRecord({
+              ...org,
+              stripeCustomerId: recovered.id,
+              updatedAt: new Date().toISOString(),
+            });
+            portalSession = await stripe.billingPortal.sessions.create({
+              customer: recovered.id,
+              return_url: `${returnOrigin}/settings?tab=billing`,
+            });
+          } else {
+            await upsertOrganizationRecord({
+              ...org,
+              stripeCustomerId: null,
+              stripeSubscriptionId: null,
+              updatedAt: new Date().toISOString(),
+            });
+            return res.status(400).json({
+              error:
+                'No Stripe customer found for the active Stripe mode. Select a plan below to start a new subscription.',
+            });
+          }
+        } else {
+          throw portalErr;
+        }
+      }
 
       return res.json({ url: portalSession.url });
     } catch (err: any) {
@@ -775,6 +888,13 @@ billingRouter.post(
           code: 'STRIPE_KEY_INVALID',
           error:
             'Stripe rejected the configured STRIPE_SECRET_KEY. Ensure STRIPE_SECRET_KEY is an active Secret key (sk_...) or Restricted key (rk_...) from Stripe Dashboard -> API keys.',
+        });
+      }
+      if (err?.type === 'StripePermissionError') {
+        return res.status(503).json({
+          code: 'STRIPE_KEY_PERMISSIONS',
+          error:
+            'The configured Stripe Restricted Key lacks Customer Portal write permissions. Grant Customer Portal permissions in Stripe Dashboard -> API keys.',
         });
       }
       if (

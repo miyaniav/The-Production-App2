@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import { AppProvider, useApp } from './context/AppContext';
 import { Header } from './components/Header';
 import { SideNav } from './components/SideNav';
@@ -262,17 +262,16 @@ const AppRouter: React.FC = () => {
     setIsSettingsOpen(true);
   };
 
+  const reconciledCheckoutSessionRef = useRef<string | null>(null);
+
   useEffect(() => {
     const syncRoute = () => {
       setCurrentRoute(parseAppRoute(window.location.pathname));
-      const { tab, checkout, sessionId } = extractInviteParamsFromLocation();
+      const { tab, checkout } = extractInviteParamsFromLocation();
       const pathname = window.location.pathname.toLowerCase();
       if (tab === 'billing' || checkout === 'success' || checkout === 'canceled') {
         setSettingsTab('billing');
         setIsSettingsOpen(true);
-        if (checkout === 'success') {
-          void refreshBillingStatus(sessionId || undefined);
-        }
       } else if (pathname === '/settings') {
         setSettingsTab('company');
         setIsSettingsOpen(true);
@@ -287,14 +286,34 @@ const AppRouter: React.FC = () => {
       window.removeEventListener('popstate', syncRoute);
       window.removeEventListener(routeEvent, syncRoute);
     };
-  }, [refreshBillingStatus]);
+  }, []);
+
+  // Reconcile Stripe Checkout session once authentication and workspace have resolved
+  useEffect(() => {
+    if (authLoading || orgsLoading || !currentUser || !activeOrgId) return;
+    const { checkout, sessionId } = extractInviteParamsFromLocation();
+    if (checkout !== 'success') return;
+    const key = `${activeOrgId}:${sessionId || 'success'}`;
+    if (reconciledCheckoutSessionRef.current === key) return;
+    reconciledCheckoutSessionRef.current = key;
+
+    void refreshBillingStatus(sessionId || undefined).then(() => {
+      try {
+        const url = new URL(window.location.href);
+        url.searchParams.delete('session_id');
+        window.history.replaceState({}, '', `${url.pathname}${url.search}${url.hash}`);
+      } catch {
+        // ignore URL cleanup error
+      }
+    });
+  }, [authLoading, orgsLoading, currentUser, activeOrgId, refreshBillingStatus]);
 
   // SaaS Route Auth & Tenant Workspace Gating
   useEffect(() => {
     if (authLoading || orgsLoading) return;
     if (!PROTECTED_ROUTES.includes(currentRoute)) return;
 
-    if (IS_PROD && !currentUser) {
+    if (!currentUser) {
       navigateToPath(
         currentRoute.startsWith('admin') ? APP_ROUTES.loginadmin : APP_ROUTES.login,
         true
@@ -311,7 +330,7 @@ const AppRouter: React.FC = () => {
     PROTECTED_ROUTES.includes(currentRoute) &&
     (authLoading ||
       (Boolean(currentUser) && orgsLoading) ||
-      (IS_PROD && !currentUser) ||
+      !currentUser ||
       (Boolean(currentUser) && !activeOrgId));
 
   return (

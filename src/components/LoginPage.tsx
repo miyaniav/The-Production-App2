@@ -1,6 +1,5 @@
-import React, { useState, useMemo } from 'react';
+import React, { useState } from 'react';
 import { useApp } from '../context/AppContext';
-import { AppUser } from '../types';
 import { APP_ROUTES, navigateToPath } from '../utils/router';
 import {
   AlertCircle,
@@ -13,12 +12,8 @@ import {
   Lock,
   Mail,
   Shield,
-  Sparkles,
   User,
-  Zap,
 } from 'lucide-react';
-
-const IS_PROD = import.meta.env.PROD;
 
 interface LoginPageProps {
   variant: 'crew' | 'admin';
@@ -36,7 +31,6 @@ export const LoginPage: React.FC<LoginPageProps> = ({ variant }) => {
     signUpWithEmail,
     resetPassword,
     signInWithGoogle,
-    switchActiveUser,
     setSimulatedRole,
     logout,
   } = useApp();
@@ -53,17 +47,6 @@ export const LoginPage: React.FC<LoginPageProps> = ({ variant }) => {
   const [destination, setDestination] = useState<'auto' | 'techs' | 'dashboard' | 'admin'>(
     isAdminPortal ? 'admin' : 'auto'
   );
-  const [brokenAvatarIds, setBrokenAvatarIds] = useState<Record<string, boolean>>({});
-
-  const visibleAccounts = useMemo(() => {
-    if (IS_PROD) return [];
-    if (isAdminPortal) {
-      return teamUsers.filter((u) =>
-        ['Admin', 'Production Manager', 'Finance & Billing'].includes(u.role)
-      );
-    }
-    return teamUsers;
-  }, [teamUsers, isAdminPortal]);
 
   const resolveRedirectPath = (role: string): string => {
     if (isAdminPortal || destination === 'admin') {
@@ -145,17 +128,6 @@ export const LoginPage: React.FC<LoginPageProps> = ({ variant }) => {
     }
   };
 
-  const handleQuickLogin = (user: AppUser) => {
-    if (IS_PROD) return;
-    switchActiveUser(user);
-    if (isAdminPortal) {
-      setSimulatedRole(user.role);
-      navigateToPath(APP_ROUTES.admin);
-    } else {
-      navigateToPath(resolveRedirectPath(user.role));
-    }
-  };
-
   return (
     <div className="min-h-screen bg-neutral-950 text-neutral-100 flex flex-col font-sans selection:bg-amber-500/20 selection:text-amber-200">
       {/* Compact Header */}
@@ -192,7 +164,7 @@ export const LoginPage: React.FC<LoginPageProps> = ({ variant }) => {
 
       <main className="flex-1 flex items-center justify-center p-4 sm:p-8">
         <div className="w-full max-w-4xl grid grid-cols-1 lg:grid-cols-12 gap-6 items-stretch">
-          {/* Left Identity & 1-Click Account Panel */}
+          {/* Left Portal Identity Panel */}
           <div className="lg:col-span-5 bg-neutral-900 border border-neutral-800 rounded-xl p-6 flex flex-col justify-between space-y-6">
             <div className="space-y-4">
               <div className="flex items-center gap-2.5">
@@ -251,62 +223,13 @@ export const LoginPage: React.FC<LoginPageProps> = ({ variant }) => {
                 </div>
               )}
 
-              {/* Dev-only 1-Click Fast Role Login */}
-              {!IS_PROD && (
-                <div className="space-y-2.5 pt-2">
-                  <div className="flex items-center justify-between text-xs">
-                    <span className="font-semibold text-white flex items-center gap-1.5">
-                      <Zap className="w-3.5 h-3.5 text-amber-400" />
-                      <span>{isAdminPortal ? '1-Click Admin Accounts' : '1-Click Crew Roster Login'}</span>
-                    </span>
-                    <span className="text-[10px] font-mono text-neutral-500">Dev Only</span>
-                  </div>
-
-                  <div className="space-y-2">
-                    {visibleAccounts.length === 0 ? (
-                      <div className="p-3 rounded-lg bg-neutral-950 border border-neutral-800 text-xs text-neutral-400">
-                        Sign in with email/password or Google SSO on the right.
-                      </div>
-                    ) : (
-                      visibleAccounts.map((user) => {
-                        const showImg = Boolean(user.photoURL) && !brokenAvatarIds[user.uid];
-                        return (
-                          <button
-                            key={user.uid}
-                            type="button"
-                            onClick={() => handleQuickLogin(user)}
-                            className="w-full flex items-center justify-between gap-3 p-2.5 rounded-lg bg-neutral-950 hover:bg-neutral-800 border border-neutral-800 hover:border-amber-400/50 transition-colors cursor-pointer text-left"
-                          >
-                            <div className="flex items-center gap-2.5 min-w-0">
-                              {showImg ? (
-                                <img
-                                  src={user.photoURL!}
-                                  alt={user.displayName || 'Crew Member'}
-                                  onError={() =>
-                                    setBrokenAvatarIds((prev) => ({ ...prev, [user.uid]: true }))
-                                  }
-                                  className="w-7 h-7 rounded-full object-cover border border-neutral-700 shrink-0"
-                                />
-                              ) : (
-                                <div className="w-7 h-7 rounded-full bg-amber-400/15 text-amber-300 border border-amber-400/30 font-bold text-xs flex items-center justify-center shrink-0">
-                                  {(user.displayName || user.email || 'U')[0].toUpperCase()}
-                                </div>
-                              )}
-                              <div className="min-w-0">
-                                <div className="text-xs font-semibold text-white truncate">
-                                  {user.displayName || user.email}
-                                </div>
-                                <div className="text-[11px] font-mono text-neutral-400 truncate">
-                                  {user.role} · {user.email}
-                                </div>
-                              </div>
-                            </div>
-                            <ArrowRight className="w-3.5 h-3.5 text-neutral-500 shrink-0" />
-                          </button>
-                        );
-                      })
-                    )}
-                  </div>
+              {/* Authentication Requirement Notice */}
+              {!currentUser && (
+                <div className="p-3.5 rounded-lg bg-neutral-950 border border-neutral-800 space-y-1.5 text-xs text-neutral-400">
+                  <div className="font-semibold text-white">No saved profiles or credentials</div>
+                  <p className="leading-relaxed">
+                    Sign in with your own Firebase email and password or Google account, or register a new account to get started.
+                  </p>
                 </div>
               )}
             </div>
@@ -385,7 +308,7 @@ export const LoginPage: React.FC<LoginPageProps> = ({ variant }) => {
                         required
                         value={displayName}
                         onChange={(e) => setDisplayName(e.target.value)}
-                        placeholder="e.g. Alex Rivers"
+                        placeholder="Full Name"
                         className="w-full pl-9 pr-3 py-2 bg-neutral-950 border border-neutral-800 rounded-lg text-xs text-white placeholder-neutral-500 focus:outline-none focus:border-amber-400"
                       />
                     </div>

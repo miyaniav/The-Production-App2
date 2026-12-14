@@ -396,7 +396,20 @@ export const HomePage: React.FC = () => {
 
       {/* Footer */}
       <footer className="border-t border-white/[0.08] bg-[#111113] px-4 sm:px-8 lg:px-12 py-4 flex flex-col sm:flex-row items-start sm:items-center justify-between gap-3 font-mono text-[10px] uppercase tracking-[0.1em] text-white/50">
-        <div>STAGEGRID AV · MULTI-TENANT PRODUCTION OPERATIONS SAAS</div>
+        <div className="flex flex-wrap items-center gap-2">
+          <span>STAGEGRID AV</span>
+          <span className="text-white/25">·</span>
+          <a
+            href="https://stagegrid.shop"
+            target="_blank"
+            rel="noopener noreferrer"
+            className="text-white/75 hover:text-[#ff4d00] transition-colors"
+          >
+            stagegrid.shop
+          </a>
+          <span className="text-white/25">·</span>
+          <span>MULTI-TENANT PRODUCTION OPERATIONS SAAS</span>
+        </div>
         <div className="flex flex-wrap items-center gap-x-5 gap-y-1.5">
           {[
             { label: 'Start Trial (/onboarding)', path: APP_ROUTES.onboarding },

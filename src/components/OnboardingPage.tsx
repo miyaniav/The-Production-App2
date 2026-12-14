@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { useApp } from '../context/AppContext';
 import {
   BillingInterval,
@@ -23,6 +23,7 @@ import {
   CreditCard,
   ExternalLink,
   Layers,
+  Loader2,
   Lock,
   Mail,
   Sparkles,
@@ -33,6 +34,7 @@ import {
 export const OnboardingPage: React.FC = () => {
   const {
     currentUser,
+    isFirebaseAuthenticated,
     organizations,
     orgsLoading,
     signInWithEmail,
@@ -61,10 +63,13 @@ export const OnboardingPage: React.FC = () => {
   const [selectedPlan, setSelectedPlan] = useState<PlanTier>('starter');
   const [selectedInterval, setSelectedInterval] = useState<BillingInterval>('monthly');
 
-  const [submitting, setSubmitting] = useState(false);
+  const [submittingAction, setSubmittingAction] = useState<'auth' | 'invite' | 'stripe' | 'trial' | null>(null);
+  const submitting = submittingAction !== null;
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [successMsg, setSuccessMsg] = useState<string | null>(null);
   const [stripeCheckoutUrl, setStripeCheckoutUrl] = useState<string | null>(null);
+  const [provisionedOrgId, setProvisionedOrgId] = useState<string | null>(null);
+  const workspaceInputRef = useRef<HTMLInputElement | null>(null);
 
   useEffect(() => {
     const inviteParams = extractInviteParamsFromLocation();
@@ -85,20 +90,24 @@ export const OnboardingPage: React.FC = () => {
   }, []);
 
   useEffect(() => {
-    if (currentUser?.email && !companyEmail) {
+    if (isFirebaseAuthenticated && currentUser?.email && !companyEmail) {
       setCompanyEmail(currentUser.email);
     }
-  }, [currentUser, companyEmail]);
+    if (!isFirebaseAuthenticated) {
+      setProvisionedOrgId(null);
+      setStripeCheckoutUrl(null);
+    }
+  }, [isFirebaseAuthenticated, currentUser, companyEmail]);
 
   const handleAuthSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setErrorMsg(null);
-    setSubmitting(true);
+    setSubmittingAction('auth');
     try {
       if (authMode === 'signup') {
         if (password.length < 6) {
           setErrorMsg('Password must be at least 6 characters.');
-          setSubmitting(false);
+          setSubmittingAction(null);
           return;
         }
         await signUpWithEmail(email, password, displayName || undefined);
@@ -108,26 +117,26 @@ export const OnboardingPage: React.FC = () => {
     } catch (err: any) {
       setErrorMsg(err?.message || 'Authentication failed. Please check your credentials.');
     } finally {
-      setSubmitting(false);
+      setSubmittingAction(null);
     }
   };
 
   const handleGoogleAuth = async () => {
     setErrorMsg(null);
-    setSubmitting(true);
+    setSubmittingAction('auth');
     try {
       await signInWithGoogle();
     } catch (err: any) {
       setErrorMsg(err?.message || 'Google sign-in could not complete.');
     } finally {
-      setSubmitting(false);
+      setSubmittingAction(null);
     }
   };
 
   const handleAcceptInvite = async () => {
     if (!inviteOrgId) return;
     setErrorMsg(null);
-    setSubmitting(true);
+    setSubmittingAction('invite');
     try {
       await acceptOrgInvite(inviteOrgId, inviteCode || undefined);
       setSuccessMsg('Workspace invitation accepted. Redirecting to operations...');
@@ -135,54 +144,65 @@ export const OnboardingPage: React.FC = () => {
     } catch (err: any) {
       setErrorMsg(err?.message || 'Could not accept invitation. Verify the invite link or sign in with the invited email.');
     } finally {
-      setSubmitting(false);
+      setSubmittingAction(null);
     }
   };
 
   const handleCreateWorkspace = async (goToStripe: boolean) => {
-    if (!workspaceName.trim()) {
+    if (!isFirebaseAuthenticated) {
+      setErrorMsg('Please sign in or create an account before creating a workspace.');
+      return;
+    }
+    const trimmedName = workspaceName.trim();
+    if (!trimmedName && !provisionedOrgId) {
       setErrorMsg('Please enter your company or production workspace name.');
+      workspaceInputRef.current?.focus();
       return;
     }
     setErrorMsg(null);
     setStripeCheckoutUrl(null);
-    setSubmitting(true);
+    setSubmittingAction(goToStripe ? 'stripe' : 'trial');
     try {
-      const createdOrg = await createWorkspace({
-        name: workspaceName.trim(),
-        companyEmail: (companyEmail || currentUser?.email || '').trim(),
-        planTier: selectedPlan,
-        billingInterval: selectedInterval,
-      });
+      const targetOrgId =
+        provisionedOrgId ||
+        (
+          await createWorkspace({
+            name: trimmedName,
+            companyEmail: (companyEmail || currentUser?.email || '').trim(),
+            planTier: selectedPlan,
+            billingInterval: selectedInterval,
+          })
+        ).id;
+      setProvisionedOrgId(targetOrgId);
       if (goToStripe) {
-        const result = await startStripeCheckout(selectedPlan, selectedInterval, createdOrg.id);
+        const result = await startStripeCheckout(selectedPlan, selectedInterval, targetOrgId);
         if (!result.redirected && result.url) {
           setStripeCheckoutUrl(result.url);
-          setSuccessMsg('Workspace provisioned. Open Stripe Checkout in a new tab to activate your subscription.');
-          setSubmitting(false);
+          setSuccessMsg('Workspace provisioned. Click "Continue to Stripe Checkout" to complete payment.');
+          setSubmittingAction(null);
         }
       } else {
         navigateToPath(APP_ROUTES.dashboard);
       }
     } catch (err: any) {
       setErrorMsg(err?.message || 'Failed to create workspace.');
-      setSubmitting(false);
+      setSubmittingAction(null);
     }
   };
 
   const handleEnterExisting = async (orgId: string) => {
     setErrorMsg(null);
-    setSubmitting(true);
+    setSubmittingAction('trial');
     try {
       await switchOrganization(orgId);
       navigateToPath(APP_ROUTES.dashboard);
     } catch (err: any) {
       setErrorMsg(err?.message || 'Unable to switch workspace.');
-      setSubmitting(false);
+      setSubmittingAction(null);
     }
   };
 
-  const showInviteCard = Boolean(currentUser && inviteOrgId && !skipInvite);
+  const showInviteCard = Boolean(isFirebaseAuthenticated && inviteOrgId && !skipInvite);
 
   return (
     <div className="min-h-screen bg-[#111113] text-neutral-100 flex flex-col font-sans selection:bg-[#ff4d00]/25 selection:text-orange-200">
@@ -203,7 +223,7 @@ export const OnboardingPage: React.FC = () => {
         </div>
 
         <div className="flex items-center gap-3 text-xs">
-          {currentUser ? (
+          {isFirebaseAuthenticated && currentUser ? (
             <>
               <span className="hidden sm:inline font-mono text-neutral-400">
                 {currentUser.email}
@@ -266,7 +286,7 @@ export const OnboardingPage: React.FC = () => {
         )}
 
         {/* Step 1: Authentication Required */}
-        {!currentUser && (
+        {!isFirebaseAuthenticated && (
           <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
             <div className="lg:col-span-5 bg-[#18181b] border border-white/[0.08] rounded-xl p-6 space-y-4">
               <div className="font-mono text-[10px] uppercase tracking-[0.14em] text-[#ff4d00]">
@@ -468,7 +488,7 @@ export const OnboardingPage: React.FC = () => {
         )}
 
         {/* Step 3: Workspace Creation & Existing Workspaces */}
-        {currentUser && !showInviteCard && (
+        {isFirebaseAuthenticated && !showInviteCard && (
           <div className="space-y-6">
             {!orgsLoading && organizations.length > 0 && (
               <div className="bg-[#18181b] border border-white/[0.08] rounded-xl p-5 space-y-3">
@@ -517,7 +537,10 @@ export const OnboardingPage: React.FC = () => {
                 <div className="inline-flex bg-[#111113] p-1 rounded-lg border border-white/[0.08] self-start">
                   <button
                     type="button"
-                    onClick={() => setSelectedInterval('monthly')}
+                    onClick={() => {
+                      setSelectedInterval('monthly');
+                      setStripeCheckoutUrl(null);
+                    }}
                     className={`px-3 py-1.5 rounded-md text-xs font-semibold cursor-pointer ${
                       selectedInterval === 'monthly'
                         ? 'bg-neutral-800 text-white'
@@ -528,7 +551,10 @@ export const OnboardingPage: React.FC = () => {
                   </button>
                   <button
                     type="button"
-                    onClick={() => setSelectedInterval('annual')}
+                    onClick={() => {
+                      setSelectedInterval('annual');
+                      setStripeCheckoutUrl(null);
+                    }}
                     className={`px-3 py-1.5 rounded-md text-xs font-semibold cursor-pointer flex items-center gap-1 ${
                       selectedInterval === 'annual'
                         ? 'bg-neutral-800 text-white'
@@ -549,12 +575,20 @@ export const OnboardingPage: React.FC = () => {
                   <div className="relative">
                     <Building2 className="w-4 h-4 text-neutral-500 absolute left-3 top-2.5" />
                     <input
+                      ref={workspaceInputRef}
                       type="text"
                       required
                       value={workspaceName}
-                      onChange={(e) => setWorkspaceName(e.target.value)}
+                      onChange={(e) => {
+                        setWorkspaceName(e.target.value);
+                        if (errorMsg) setErrorMsg(null);
+                      }}
                       placeholder="e.g. Apex Live Production Rentals"
-                      className="w-full pl-9 pr-3 py-2.5 bg-[#111113] border border-white/[0.1] rounded-lg text-white focus:outline-none focus:border-[#ff4d00]"
+                      className={`w-full pl-9 pr-3 py-2.5 bg-[#111113] border rounded-lg text-white focus:outline-none focus:border-[#ff4d00] ${
+                        errorMsg && !workspaceName.trim() && !provisionedOrgId
+                          ? 'border-rose-500/80 ring-1 ring-rose-500/40'
+                          : 'border-white/[0.1]'
+                      }`}
                     />
                   </div>
                 </div>
@@ -589,7 +623,10 @@ export const OnboardingPage: React.FC = () => {
                     <button
                       key={plan.tier}
                       type="button"
-                      onClick={() => setSelectedPlan(plan.tier)}
+                      onClick={() => {
+                        setSelectedPlan(plan.tier);
+                        setStripeCheckoutUrl(null);
+                      }}
                       className={`text-left rounded-xl border p-4 flex flex-col justify-between space-y-4 transition-all cursor-pointer ${
                         isSelected
                           ? 'bg-[#111113] border-[#ff4d00] ring-1 ring-[#ff4d00]/40'
@@ -632,19 +669,42 @@ export const OnboardingPage: React.FC = () => {
                   type="button"
                   onClick={() => handleCreateWorkspace(true)}
                   disabled={submitting}
-                  className="px-4 py-2.5 bg-neutral-800 hover:bg-neutral-700 text-white text-xs font-semibold rounded-lg transition-colors cursor-pointer flex items-center justify-center gap-2 disabled:opacity-50"
+                  className="px-4 py-2.5 bg-[#111113] hover:bg-neutral-800 border border-amber-400/50 hover:border-amber-400 text-amber-300 hover:text-amber-200 text-xs font-semibold rounded-lg transition-colors cursor-pointer flex items-center justify-center gap-2 disabled:opacity-50 disabled:cursor-not-allowed focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-400"
                 >
-                  <CreditCard className="w-4 h-4 text-amber-400" />
-                  <span>Create &amp; Subscribe Now via Stripe</span>
+                  {submittingAction === 'stripe' ? (
+                    <Loader2 className="w-4 h-4 animate-spin text-amber-400" />
+                  ) : (
+                    <CreditCard className="w-4 h-4 text-amber-400" />
+                  )}
+                  <span>
+                    {submittingAction === 'stripe'
+                      ? 'Preparing Stripe Checkout...'
+                      : stripeCheckoutUrl
+                      ? 'Refresh Stripe Checkout'
+                      : provisionedOrgId
+                      ? 'Subscribe Now via Stripe'
+                      : 'Create & Subscribe Now via Stripe'}
+                  </span>
                 </button>
+                {stripeCheckoutUrl && (
+                  <a
+                    href={stripeCheckoutUrl}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="px-5 py-2.5 bg-amber-400 hover:bg-amber-300 text-neutral-950 text-xs font-bold rounded-lg transition-colors inline-flex items-center justify-center gap-2"
+                  >
+                    <span>Open Stripe Checkout</span>
+                    <ExternalLink className="w-3.5 h-3.5" />
+                  </a>
+                )}
                 <button
                   type="button"
                   onClick={() => handleCreateWorkspace(false)}
                   disabled={submitting}
-                  className="px-6 py-2.5 bg-[#ff4d00] hover:bg-[#ff621f] text-white text-xs font-bold rounded-lg transition-colors cursor-pointer flex items-center justify-center gap-2 disabled:opacity-50"
+                  className="px-6 py-2.5 bg-[#ff4d00] hover:bg-[#ff621f] text-white text-xs font-bold rounded-lg transition-colors cursor-pointer flex items-center justify-center gap-2 disabled:opacity-50 disabled:cursor-not-allowed"
                 >
                   <span>
-                    {submitting
+                    {submittingAction === 'trial'
                       ? 'Provisioning Workspace...'
                       : `Start ${TRIAL_PERIOD_DAYS}-Day Free Trial`}
                   </span>

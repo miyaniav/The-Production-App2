@@ -4,7 +4,6 @@ import {
   Shield,
   Users,
   UserPlus,
-  UserCheck,
   Search,
   Filter,
   Check,
@@ -29,8 +28,6 @@ import { exportToCSV } from '../utils/csvExport';
 import { getPlanDefinition } from '../config/plans';
 import { APP_ROUTES, navigateToPath } from '../utils/router';
 
-const IS_PROD = import.meta.env.PROD;
-
 export const TeamManager: React.FC = () => {
   const {
     currentUser,
@@ -42,7 +39,6 @@ export const TeamManager: React.FC = () => {
     updateTeamUser,
     updateUserRole,
     deleteTeamUser,
-    switchActiveUser,
   } = useApp();
 
   const [activeTab, setActiveTab] = useState<'roster' | 'matrix'>('roster');
@@ -188,12 +184,6 @@ export const TeamManager: React.FC = () => {
       console.error('Delete user error:', err);
       showNotification('Failed to delete account.', 'error');
     }
-  };
-
-  // Handle Switch User (Login As)
-  const handleSwitchUser = (user: AppUser) => {
-    switchActiveUser(user);
-    showNotification(`Switched active user to ${user.displayName || user.email} (${user.role})`, 'info');
   };
 
   const handleExportTeamCSV = () => {
@@ -593,21 +583,7 @@ export const TeamManager: React.FC = () => {
                   </div>
 
                   {/* Card Actions */}
-                  <div className="pt-3 border-t border-neutral-800 flex items-center justify-between gap-2">
-                    {!IS_PROD && (
-                      <button
-                        onClick={() => handleSwitchUser(user)}
-                        className={`flex-1 flex items-center justify-center gap-1.5 py-1.5 rounded-lg text-xs font-semibold transition-all cursor-pointer ${
-                          isCurrentSessionUser
-                            ? 'bg-neutral-800 text-neutral-400 cursor-default'
-                            : 'bg-amber-400/10 hover:bg-amber-400/20 text-amber-300 border border-amber-400/30'
-                        }`}
-                        title="Experience the app interface, views and permissions as this user"
-                      >
-                        <UserCheck className="w-3.5 h-3.5" />
-                        <span>{isCurrentSessionUser ? 'Active User' : 'Log In As User'}</span>
-                      </button>
-                    )}
+                  <div className="pt-3 border-t border-neutral-800 flex items-center justify-end gap-2">
 
                     <button
                       onClick={() => setEditingUser(user)}
@@ -745,7 +721,7 @@ export const TeamManager: React.FC = () => {
                   <input
                     type="text"
                     required
-                    placeholder="e.g. Jordan Hayes"
+                    placeholder="Full Name"
                     value={createForm.displayName}
                     onChange={(e) => setCreateForm({ ...createForm, displayName: e.target.value })}
                     className="w-full px-3 py-2 bg-neutral-950 border border-neutral-800 rounded-lg text-white focus:outline-none focus:border-amber-400"
@@ -757,7 +733,7 @@ export const TeamManager: React.FC = () => {
                   <input
                     type="email"
                     required
-                    placeholder="jordan.hayes@company.com"
+                    placeholder="name@company.com"
                     value={createForm.email}
                     onChange={(e) => setCreateForm({ ...createForm, email: e.target.value })}
                     className="w-full px-3 py-2 bg-neutral-950 border border-neutral-800 rounded-lg text-white font-mono focus:outline-none focus:border-amber-400"

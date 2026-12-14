@@ -98,7 +98,7 @@ function buildOpenRouterHeaders(
     cleanEnvValue(siteUrl) ||
     cleanEnvValue(process.env.OPENROUTER_SITE_URL) ||
     cleanEnvValue(process.env.APP_URL) ||
-    'https://stagegrid.web.app';
+    'https://stagegrid.shop';
   const resolvedTitle =
     cleanEnvValue(siteTitle) ||
     cleanEnvValue(process.env.OPENROUTER_SITE_TITLE) ||

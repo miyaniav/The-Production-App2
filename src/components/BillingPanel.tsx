@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { useApp } from '../context/AppContext';
 import {
   BillingInterval,
@@ -58,11 +58,19 @@ export const BillingPanel: React.FC = () => {
 
   const canManageBilling = userHasPermission('canManageCompanySettings');
 
+  const reconciledSessionRef = useRef<string | null>(null);
+
   useEffect(() => {
     const params = extractInviteParamsFromLocation();
     if (params.checkout === 'success') {
       setCheckoutBanner('success');
-      refreshBillingStatus(params.sessionId || undefined).catch(() => {});
+      if (activeOrgId) {
+        const key = `${activeOrgId}:${params.sessionId || 'success'}`;
+        if (reconciledSessionRef.current !== key) {
+          reconciledSessionRef.current = key;
+          refreshBillingStatus(params.sessionId || undefined).catch(() => {});
+        }
+      }
     } else if (params.checkout === 'canceled') {
       setCheckoutBanner('canceled');
     }

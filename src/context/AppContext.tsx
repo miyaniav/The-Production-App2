@@ -1,4 +1,4 @@
-import React, { createContext, useContext, useState, useEffect, useRef } from 'react';
+import React, { createContext, useContext, useState, useEffect, useRef, useCallback } from 'react';
 import {
   onAuthStateChanged,
   signInWithPopup,
@@ -100,7 +100,6 @@ import {
 } from '../utils/approvalToken';
 import {
   initialCompanySettings,
-  initialTeamUsers,
 } from '../data/mockData';
 import { mergePayrollTaxConfig } from '../utils/payrollTax';
 import {
@@ -116,6 +115,7 @@ interface AppContextType {
 
   // Firebase Auth & Cloud Storage
   currentUser: AppUser | null;
+  isFirebaseAuthenticated: boolean;
   authLoading: boolean;
   isCloudSynced: boolean;
   signInWithGoogle: () => Promise<void>;
@@ -169,7 +169,6 @@ interface AppContextType {
     phone?: string;
   }) => Promise<{ inviteCode: string; inviteUrl: string; user: AppUser }>;
   deleteTeamUser: (userId: string) => Promise<void>;
-  switchActiveUser: (user: AppUser) => void;
 
   // Google Calendar Integration
   googleCalendarToken: string | null;
@@ -354,7 +353,7 @@ interface AppContextType {
 const AppContext = createContext<AppContextType | undefined>(undefined);
 
 const STORAGE_PREFIX = 'inthewind_av_';
-const DATA_CLEARED_STORAGE_KEY = `${STORAGE_PREFIX}data_cleared_v1`;
+const DATA_CLEARED_STORAGE_KEY = `${STORAGE_PREFIX}data_cleared_v2`;
 const ACTIVE_ORG_STORAGE_KEY = `${STORAGE_PREFIX}active_org_id`;
 
 const CLEARABLE_LOCAL_STORAGE_KEYS = [
@@ -377,8 +376,22 @@ const CLEARABLE_LOCAL_STORAGE_KEYS = [
   'team_users',
 ];
 
+const PROFILE_AND_CREDENTIAL_STORAGE_KEYS = [
+  'current_user',
+  'simulated_role',
+  'logged_out',
+  'active_org_id',
+  'data_cleared_v1',
+];
+
 function clearOperationalLocalStorage() {
   CLEARABLE_LOCAL_STORAGE_KEYS.forEach((key) => {
+    localStorage.removeItem(`${STORAGE_PREFIX}${key}`);
+  });
+}
+
+function clearProfileAndCredentialLocalStorage() {
+  PROFILE_AND_CREDENTIAL_STORAGE_KEYS.forEach((key) => {
     localStorage.removeItem(`${STORAGE_PREFIX}${key}`);
   });
 }
@@ -392,9 +405,14 @@ function slugifyWorkspaceName(name: string): string {
   return base || 'av-workspace';
 }
 
-// Clear previously cached mock/seed data on first load of the clean-slate build
+let initialCleanSlatePromise: Promise<void> | null = null;
+
+// Clear all cached operational data, profile state, and any prior browser Firebase session once on clean-slate load
 if (typeof window !== 'undefined' && localStorage.getItem(DATA_CLEARED_STORAGE_KEY) !== 'true') {
   clearOperationalLocalStorage();
+  clearProfileAndCredentialLocalStorage();
+  setCachedAccessToken(null);
+  initialCleanSlatePromise = signOut(auth).catch(() => {});
   localStorage.setItem(DATA_CLEARED_STORAGE_KEY, 'true');
 }
 
@@ -402,31 +420,16 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   const [activeTab, setActiveTab] = useState<ActiveTab>('dashboard');
   const [isClearingData, setIsClearingData] = useState<boolean>(false);
 
-  // Firebase Auth State (Strict in production: require real Firebase sign-in)
-  const [currentUser, setCurrentUser] = useState<AppUser | null>(() => {
-    if (IS_PROD) return null;
-    const isLoggedOut = localStorage.getItem(`${STORAGE_PREFIX}logged_out`) === 'true';
-    if (isLoggedOut) return null;
-    const saved = localStorage.getItem(`${STORAGE_PREFIX}current_user`);
-    if (saved) {
-      try {
-        return JSON.parse(saved);
-      } catch {
-        // ignore
-      }
-    }
-    return initialTeamUsers[0];
-  });
-  const [authLoading, setAuthLoading] = useState<boolean>(IS_PROD);
+  // Strict Firebase Auth State (no pre-seeded profile or localStorage credential fallback)
+  const [currentUser, setCurrentUser] = useState<AppUser | null>(null);
+  const [isFirebaseAuthenticated, setIsFirebaseAuthenticated] = useState<boolean>(false);
+  const [authLoading, setAuthLoading] = useState<boolean>(true);
   const [isCloudSynced, setIsCloudSynced] = useState<boolean>(false);
 
   // Multi-Tenant Workspace & Stripe Billing State
   const [memberships, setMemberships] = useState<OrgMembership[]>([]);
   const [organizations, setOrganizations] = useState<OrganizationSummary[]>([]);
-  const [activeOrgId, setActiveOrgId] = useState<string | null>(() => {
-    if (typeof window === 'undefined') return null;
-    return localStorage.getItem(ACTIVE_ORG_STORAGE_KEY) || null;
-  });
+  const [activeOrgId, setActiveOrgId] = useState<string | null>(null);
   const [orgsLoading, setOrgsLoading] = useState<boolean>(true);
   const [billingStatus, setBillingStatus] = useState<OrgBillingStatus | null>(null);
   const [billingLoading, setBillingLoading] = useState<boolean>(false);
@@ -437,26 +440,10 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   // Google Calendar Access Token State (In-Memory Cache)
   const [googleCalendarToken, setGoogleCalendarToken] = useState<string | null>(() => getCachedAccessToken());
 
-  // User Roles & Access Control State (Role simulation disabled in production builds)
-  const [simulatedRole, setSimulatedRoleState] = useState<UserRole | null>(() => {
-    if (IS_PROD) return null;
-    const saved = localStorage.getItem(`${STORAGE_PREFIX}simulated_role`);
-    return (saved as UserRole) || null;
-  });
+  // User Roles & Access Control State (In-memory preview only in dev; disabled in prod)
+  const [simulatedRole, setSimulatedRoleState] = useState<UserRole | null>(null);
 
-  const [teamUsers, setTeamUsers] = useState<AppUser[]>(() => {
-    if (IS_PROD) return [];
-    const saved = localStorage.getItem(`${STORAGE_PREFIX}team_users`);
-    if (saved) {
-      try {
-        const parsed = JSON.parse(saved);
-        if (Array.isArray(parsed)) return parsed;
-      } catch {
-        // ignore
-      }
-    }
-    return [];
-  });
+  const [teamUsers, setTeamUsers] = useState<AppUser[]>([]);
 
   const activeMembership = memberships.find((m) => m.orgId === activeOrgId) || null;
   const activeRole: UserRole =
@@ -471,17 +458,12 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   };
 
   const setSimulatedRole = (role: UserRole | null) => {
+    localStorage.removeItem(`${STORAGE_PREFIX}simulated_role`);
     if (IS_PROD) {
       setSimulatedRoleState(null);
-      localStorage.removeItem(`${STORAGE_PREFIX}simulated_role`);
       return;
     }
     setSimulatedRoleState(role);
-    if (role) {
-      localStorage.setItem(`${STORAGE_PREFIX}simulated_role`, role);
-    } else {
-      localStorage.removeItem(`${STORAGE_PREFIX}simulated_role`);
-    }
   };
 
   const updateUserRole = async (userId: string, newRole: UserRole) => {
@@ -664,13 +646,6 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     }
   };
 
-  const switchActiveUser = (user: AppUser) => {
-    if (IS_PROD) return;
-    setCurrentUser(user);
-    setSimulatedRole(user.role);
-    localStorage.setItem(`${STORAGE_PREFIX}current_user`, JSON.stringify(user));
-  };
-
   const deleteTeamUser = async (userId: string) => {
     const updated = teamUsers.filter((u) => u.uid !== userId);
     setTeamUsers(updated);
@@ -688,7 +663,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     const code = err?.code || '';
     if (code === 'auth/popup-blocked') {
       return new Error(
-        `${contextLabel} popup was blocked by your browser. Please allow popups or use 1-Click Crew Login / Email sign-in.`
+        `${contextLabel} popup was blocked by your browser. Please allow popups or use Email sign-in.`
       );
     }
     if (code === 'auth/popup-closed-by-user' || code === 'auth/cancelled-popup-request') {
@@ -696,12 +671,12 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     }
     if (code === 'auth/unauthorized-domain') {
       return new Error(
-        'This domain is not authorized for Google OAuth. Use Email Sign-In or 1-Click Crew Login instead.'
+        'This domain is not authorized for Google OAuth. Use Email Sign-In instead.'
       );
     }
     if (code === 'auth/internal-error') {
       return new Error(
-        'Google popup sign-in was blocked by browser third-party storage/iframe restrictions (auth/internal-error). Use 1-Click Crew Login, Email Sign-In, or open the app in a dedicated browser tab.'
+        'Google popup sign-in was blocked by browser third-party storage/iframe restrictions (auth/internal-error). Use Email Sign-In or open the app in a dedicated browser tab.'
       );
     }
     return err instanceof Error ? err : new Error(`${contextLabel} could not complete.`);
@@ -989,6 +964,14 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   // Listen to Firebase Auth state & resolve user memberships
   useEffect(() => {
     const unsubscribe = onAuthStateChanged(auth, async (fbUser) => {
+      if (initialCleanSlatePromise) {
+        await initialCleanSlatePromise;
+        initialCleanSlatePromise = null;
+        if (!auth.currentUser && fbUser) {
+          return;
+        }
+      }
+
       if (fbUser) {
         localStorage.removeItem(`${STORAGE_PREFIX}logged_out`);
         const baseUser: AppUser = {
@@ -999,9 +982,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           role: 'Admin',
         };
         setCurrentUser(baseUser);
-        if (!IS_PROD) {
-          localStorage.setItem(`${STORAGE_PREFIX}current_user`, JSON.stringify(baseUser));
-        }
+        setIsFirebaseAuthenticated(true);
         setAuthLoading(false);
 
         // Sync private user profile document in /users/{uid} (strictly allowed by firestore.rules)
@@ -1028,35 +1009,17 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           console.warn('User profile sync skipped/non-fatal:', err);
         }
       } else {
+        setIsFirebaseAuthenticated(false);
+        setCurrentUser(null);
+        setSimulatedRoleState(null);
+        setActiveOrgId(null);
         setMemberships([]);
         setOrganizations([]);
         setBillingStatus(null);
         setOrgsLoading(false);
-
-        if (IS_PROD) {
-          setCurrentUser(null);
-          setActiveOrgId(null);
-          localStorage.removeItem(`${STORAGE_PREFIX}current_user`);
-          localStorage.removeItem(ACTIVE_ORG_STORAGE_KEY);
-          clearOperationalLocalStorage();
-          resetLocalWorkspaceState();
-        } else {
-          const isLoggedOut = localStorage.getItem(`${STORAGE_PREFIX}logged_out`) === 'true';
-          if (isLoggedOut) {
-            setCurrentUser(null);
-          } else {
-            const saved = localStorage.getItem(`${STORAGE_PREFIX}current_user`);
-            if (saved) {
-              try {
-                setCurrentUser(JSON.parse(saved));
-              } catch {
-                setCurrentUser(initialTeamUsers[0]);
-              }
-            } else {
-              setCurrentUser(initialTeamUsers[0]);
-            }
-          }
-        }
+        clearProfileAndCredentialLocalStorage();
+        clearOperationalLocalStorage();
+        resetLocalWorkspaceState();
         setAuthLoading(false);
       }
     });
@@ -1131,91 +1094,109 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     return () => unsub();
   }, [currentUser?.uid]);
 
+  const activeOrgIdRef = useRef(activeOrgId);
+  activeOrgIdRef.current = activeOrgId;
+  const activeOrgRef = useRef(activeOrg);
+  activeOrgRef.current = activeOrg;
+  const settingsRef = useRef(settings);
+  settingsRef.current = settings;
+  const teamUsersRef = useRef(teamUsers);
+  teamUsersRef.current = teamUsers;
+  const billingStatusRef = useRef(billingStatus);
+  billingStatusRef.current = billingStatus;
+
   // Keep active organization root & server billing state synced
-  const refreshBillingStatus = async (sessionId?: string): Promise<OrgBillingStatus | null> => {
-    if (!activeOrgId || !auth.currentUser) return null;
-    setBillingLoading(true);
-    try {
-      const qs = new URLSearchParams({ orgId: activeOrgId });
-      if (sessionId) qs.set('session_id', sessionId);
-      let resp = await authFetch(`/api/billing/status?${qs.toString()}`);
+  const refreshBillingStatus = useCallback(
+    async (sessionId?: string): Promise<OrgBillingStatus | null> => {
+      const currentOrgId = activeOrgIdRef.current;
+      const currentActiveOrg = activeOrgRef.current;
+      if (!currentOrgId || !auth.currentUser) return null;
+      setBillingLoading(true);
+      try {
+        const qs = new URLSearchParams({ orgId: currentOrgId });
+        if (sessionId) qs.set('session_id', sessionId);
+        let resp = await authFetch(`/api/billing/status?${qs.toString()}`);
 
-      if (resp.status === 404) {
-        const bodyErr = await resp.json().catch(() => ({}));
-        if (bodyErr?.code === 'ORG_NOT_PROVISIONED') {
-          const fallbackName = activeOrg?.name || settings.companyName || 'Production Workspace';
-          await authFetch('/api/orgs/provision', {
-            method: 'POST',
-            body: JSON.stringify({
-              orgId: activeOrgId,
-              name: fallbackName,
-              slug: activeOrg?.slug || slugifyWorkspaceName(fallbackName),
-              planTier: activeOrg?.planTier || 'starter',
-              billingInterval: activeOrg?.billingInterval || 'monthly',
-            }),
-          });
-          resp = await authFetch(`/api/billing/status?${qs.toString()}`);
+        if (resp.status === 404) {
+          const bodyErr = await resp.json().catch(() => ({}));
+          if (bodyErr?.code === 'ORG_NOT_PROVISIONED') {
+            const fallbackName =
+              currentActiveOrg?.name || settingsRef.current.companyName || 'Production Workspace';
+            await authFetch('/api/orgs/provision', {
+              method: 'POST',
+              body: JSON.stringify({
+                orgId: currentOrgId,
+                name: fallbackName,
+                slug: currentActiveOrg?.slug || slugifyWorkspaceName(fallbackName),
+                planTier: currentActiveOrg?.planTier || 'starter',
+                billingInterval: currentActiveOrg?.billingInterval || 'monthly',
+              }),
+            });
+            resp = await authFetch(`/api/billing/status?${qs.toString()}`);
+          }
         }
-      }
 
-      if (!resp.ok) {
+        if (!resp.ok) {
+          setBillingLoading(false);
+          return null;
+        }
+
+        const data = await resp.json();
+        const org = data?.organization;
+        if (!org) {
+          setBillingLoading(false);
+          return null;
+        }
+
+        const mapped: OrgBillingStatus = {
+          orgId: org.id,
+          name: org.name,
+          slug: org.slug,
+          ownerUid: currentActiveOrg?.ownerUid || auth.currentUser.uid,
+          planTier: org.planTier,
+          billingInterval: org.billingInterval,
+          subscriptionStatus: org.subscriptionStatus,
+          seatLimit: org.seatLimit ?? null,
+          activeQuotesLimit: org.activeQuotesLimit ?? null,
+          trialEndsAt: org.trialEndsAt || null,
+          currentPeriodEnd: org.currentPeriodEnd || null,
+          cancelAtPeriodEnd: Boolean(org.cancelAtPeriodEnd),
+          stripeConfigured: Boolean(data?.stripeConfigured),
+          stripeConfigError: data?.stripeConfigError || null,
+          hasStripeCustomer: Boolean(org.hasStripeCustomer),
+          activeMemberCount:
+            teamUsersRef.current.filter((u) => u.status !== 'Suspended').length || 1,
+        };
+        setBillingStatus(mapped);
+        setOrganizations((prev) =>
+          prev.map((o) =>
+            o.id === org.id
+              ? {
+                  ...o,
+                  name: org.name,
+                  slug: org.slug,
+                  planTier: org.planTier,
+                  billingInterval: org.billingInterval,
+                  subscriptionStatus: org.subscriptionStatus,
+                  seatLimit: org.seatLimit ?? null,
+                  activeQuotesLimit: org.activeQuotesLimit ?? null,
+                  trialEndsAt: org.trialEndsAt || null,
+                  currentPeriodEnd: org.currentPeriodEnd || null,
+                  cancelAtPeriodEnd: Boolean(org.cancelAtPeriodEnd),
+                }
+              : o
+          )
+        );
+        setBillingLoading(false);
+        return mapped;
+      } catch (err) {
+        console.warn('Billing status fetch failed:', err);
         setBillingLoading(false);
         return null;
       }
-
-      const data = await resp.json();
-      const org = data?.organization;
-      if (!org) {
-        setBillingLoading(false);
-        return null;
-      }
-
-      const mapped: OrgBillingStatus = {
-        orgId: org.id,
-        name: org.name,
-        slug: org.slug,
-        ownerUid: activeOrg?.ownerUid || auth.currentUser.uid,
-        planTier: org.planTier,
-        billingInterval: org.billingInterval,
-        subscriptionStatus: org.subscriptionStatus,
-        seatLimit: org.seatLimit ?? null,
-        activeQuotesLimit: org.activeQuotesLimit ?? null,
-        trialEndsAt: org.trialEndsAt || null,
-        currentPeriodEnd: org.currentPeriodEnd || null,
-        cancelAtPeriodEnd: Boolean(org.cancelAtPeriodEnd),
-        stripeConfigured: Boolean(data?.stripeConfigured),
-        stripeConfigError: data?.stripeConfigError || null,
-        hasStripeCustomer: Boolean(org.hasStripeCustomer),
-        activeMemberCount: teamUsers.filter((u) => u.status !== 'Suspended').length || 1,
-      };
-      setBillingStatus(mapped);
-      setOrganizations((prev) =>
-        prev.map((o) =>
-          o.id === org.id
-            ? {
-                ...o,
-                name: org.name,
-                slug: org.slug,
-                planTier: org.planTier,
-                billingInterval: org.billingInterval,
-                subscriptionStatus: org.subscriptionStatus,
-                seatLimit: org.seatLimit ?? null,
-                activeQuotesLimit: org.activeQuotesLimit ?? null,
-                trialEndsAt: org.trialEndsAt || null,
-                currentPeriodEnd: org.currentPeriodEnd || null,
-                cancelAtPeriodEnd: Boolean(org.cancelAtPeriodEnd),
-              }
-            : o
-        )
-      );
-      setBillingLoading(false);
-      return mapped;
-    } catch (err) {
-      console.warn('Billing status fetch failed:', err);
-      setBillingLoading(false);
-      return null;
-    }
-  };
+    },
+    []
+  );
 
   useEffect(() => {
     if (!activeOrgId || !auth.currentUser) {
@@ -1229,11 +1210,26 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       (snap) => {
         if (snap.exists()) {
           const updatedOrg = snap.data() as OrganizationSummary;
+          const serverBilling = billingStatusRef.current;
+          const mergedOrg: OrganizationSummary =
+            serverBilling && serverBilling.orgId === updatedOrg.id
+              ? {
+                  ...updatedOrg,
+                  planTier: serverBilling.planTier,
+                  billingInterval: serverBilling.billingInterval,
+                  subscriptionStatus: serverBilling.subscriptionStatus,
+                  seatLimit: serverBilling.seatLimit,
+                  activeQuotesLimit: serverBilling.activeQuotesLimit,
+                  trialEndsAt: serverBilling.trialEndsAt ?? updatedOrg.trialEndsAt,
+                  currentPeriodEnd: serverBilling.currentPeriodEnd ?? updatedOrg.currentPeriodEnd,
+                  cancelAtPeriodEnd: serverBilling.cancelAtPeriodEnd,
+                }
+              : updatedOrg;
           setOrganizations((prev) => {
-            const exists = prev.some((o) => o.id === updatedOrg.id);
+            const exists = prev.some((o) => o.id === mergedOrg.id);
             return exists
-              ? prev.map((o) => (o.id === updatedOrg.id ? updatedOrg : o))
-              : [updatedOrg, ...prev];
+              ? prev.map((o) => (o.id === mergedOrg.id ? mergedOrg : o))
+              : [mergedOrg, ...prev];
           });
         }
       },
@@ -1241,7 +1237,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     );
 
     return () => orgDocUnsub();
-  }, [activeOrgId, currentUser?.uid]);
+  }, [activeOrgId, currentUser?.uid, refreshBillingStatus]);
 
   // Tenant-scoped Firestore real-time listeners: /organizations/{activeOrgId}/...
   useEffect(() => {
@@ -1691,14 +1687,26 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     await setDoc(doc(db, 'organizations', orgId), cleanForFirestore(initialOrgDoc));
 
     // 2. Add owner as active Admin member + user membership index
-    const ownerEmail = (fbUser.email || options.companyEmail || `${fbUser.uid}@workspace.local`).toLowerCase();
-    const ownerDisplay = (fbUser.displayName || ownerEmail.split('@')[0] || 'Workspace Owner').slice(0, 128);
+    const ownerEmail = (
+      fbUser.email ||
+      options.companyEmail ||
+      `${fbUser.uid}@workspace.local`
+    )
+      .toLowerCase()
+      .slice(0, 256);
+    const ownerDisplay = (
+      fbUser.displayName ||
+      ownerEmail.split('@')[0] ||
+      'Workspace Owner'
+    ).slice(0, 128);
+    const safePhotoUrl = (fbUser.photoURL || '').slice(0, 1024);
+
     await setDoc(doc(db, 'organizations', orgId, 'members', fbUser.uid), {
       uid: fbUser.uid,
       orgId,
       email: ownerEmail,
       displayName: ownerDisplay,
-      photoURL: fbUser.photoURL || '',
+      photoURL: safePhotoUrl,
       role: 'Admin',
       status: 'Active',
       createdAt: nowIso,
@@ -1718,7 +1726,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         uid: fbUser.uid,
         email: ownerEmail,
         displayName: ownerDisplay,
-        photoURL: fbUser.photoURL || '',
+        photoURL: safePhotoUrl,
         activeOrgId: orgId,
       },
       { merge: true }
@@ -1737,7 +1745,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
     // 4. Provision on server billingStore
     try {
-      await authFetch('/api/orgs/provision', {
+      const provResp = await authFetch('/api/orgs/provision', {
         method: 'POST',
         body: JSON.stringify({
           orgId,
@@ -1747,6 +1755,10 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           billingInterval: options.billingInterval || 'monthly',
         }),
       });
+      if (!provResp.ok) {
+        const errData = await provResp.json().catch(() => ({}));
+        console.warn('Server org provision sync non-fatal:', errData?.error || provResp.status);
+      }
     } catch (err) {
       console.warn('Server org provision sync non-fatal:', err);
     }
@@ -1880,8 +1892,8 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     const matchingOrg =
       organizations.find((o) => o.id === targetOrgId) ||
       (activeOrg?.id === targetOrgId ? activeOrg : null);
-    const name = matchingOrg?.name || settings.companyName || 'Production Workspace';
-    await authFetch('/api/orgs/provision', {
+    const name = matchingOrg?.name || settingsRef.current.companyName || 'Production Workspace';
+    const provResp = await authFetch('/api/orgs/provision', {
       method: 'POST',
       body: JSON.stringify({
         orgId: targetOrgId,
@@ -1891,6 +1903,10 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         billingInterval: interval || matchingOrg?.billingInterval || 'monthly',
       }),
     });
+    if (!provResp.ok) {
+      const errData = await provResp.json().catch(() => ({}));
+      throw new Error(errData?.error || 'Failed to register workspace for Stripe billing.');
+    }
   };
 
   const startStripeCheckout = async (
@@ -2063,7 +2079,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     }
   };
 
-  // Email & Password Sign-in (Strict in production)
+  // Email & Password Sign-in (Strict Firebase Auth only)
   const signInWithEmail = async (email: string, password: string) => {
     const cleanEmail = email.trim().toLowerCase();
     try {
@@ -2072,25 +2088,12 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       localStorage.removeItem(`${STORAGE_PREFIX}logged_out`);
       setAuthLoading(false);
     } catch (err: any) {
-      if (!IS_PROD) {
-        const matched =
-          teamUsers.find((u) => u.email?.toLowerCase().trim() === cleanEmail) ||
-          initialTeamUsers.find((u) => u.email?.toLowerCase().trim() === cleanEmail);
-
-        if (matched) {
-          switchActiveUser(matched);
-          localStorage.removeItem(`${STORAGE_PREFIX}logged_out`);
-          setAuthLoading(false);
-          return;
-        }
-      }
-
       setAuthLoading(false);
       throw err;
     }
   };
 
-  // Email & Password Sign-up (Strict in production)
+  // Email & Password Sign-up (Strict Firebase Auth only)
   const signUpWithEmail = async (email: string, password: string, displayName?: string) => {
     const cleanEmail = email.trim();
     try {
@@ -2112,9 +2115,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           createdAt: new Date().toISOString(),
         };
         setCurrentUser(newUser);
-        if (!IS_PROD) {
-          localStorage.setItem(`${STORAGE_PREFIX}current_user`, JSON.stringify(newUser));
-        }
+        setIsFirebaseAuthenticated(true);
         try {
           await setDoc(
             doc(db, 'users', userCredential.user.uid),
@@ -2133,22 +2134,6 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       }
       setAuthLoading(false);
     } catch (err: any) {
-      if (!IS_PROD && err?.code === 'auth/operation-not-allowed') {
-        const fallbackUid = `user-${Date.now().toString(36)}`;
-        const fallbackUser: AppUser = {
-          uid: fallbackUid,
-          email: cleanEmail,
-          displayName: displayName || cleanEmail.split('@')[0] || 'AV Crew Member',
-          photoURL: '',
-          role: 'Lead Engineer',
-          status: 'Active',
-          createdAt: new Date().toISOString(),
-        };
-        switchActiveUser(fallbackUser);
-        localStorage.removeItem(`${STORAGE_PREFIX}logged_out`);
-        setAuthLoading(false);
-        return;
-      }
       setAuthLoading(false);
       throw err;
     }
@@ -2159,7 +2144,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     await sendPasswordResetEmail(auth, email.trim());
   };
 
-  // Sign out & purge cached tenant data
+  // Sign out & purge cached tenant/profile/credential data
   const logout = async () => {
     try {
       await signOut(auth);
@@ -2168,14 +2153,14 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     }
     setCachedAccessToken(null);
     setGoogleCalendarToken(null);
+    setIsFirebaseAuthenticated(false);
     setCurrentUser(null);
+    setSimulatedRoleState(null);
     setActiveOrgId(null);
     setMemberships([]);
     setOrganizations([]);
     setBillingStatus(null);
-    localStorage.setItem(`${STORAGE_PREFIX}logged_out`, 'true');
-    localStorage.removeItem(`${STORAGE_PREFIX}current_user`);
-    localStorage.removeItem(ACTIVE_ORG_STORAGE_KEY);
+    clearProfileAndCredentialLocalStorage();
     clearOperationalLocalStorage();
     resetLocalWorkspaceState();
   };
@@ -4515,6 +4500,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         setActiveTab,
 
         currentUser,
+        isFirebaseAuthenticated,
         authLoading,
         isCloudSynced,
         signInWithGoogle,
@@ -4551,7 +4537,6 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         addTeamUser,
         inviteTeamMember,
         deleteTeamUser,
-        switchActiveUser,
 
         // Google Calendar Integration
         googleCalendarToken,

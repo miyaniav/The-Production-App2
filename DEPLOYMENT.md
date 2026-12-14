@@ -103,7 +103,7 @@ If you are persisting billing, organization workspaces, and user records in Neon
 
 ## 4. Option A — Deploy on VPS with Docker Compose
 
-1. Copy `.env.example` to `.env` and populate all production values (including `APP_URL=https://app.yourdomain.com`, Stripe keys, `GEMINI_API_KEY`, `APPROVAL_LINK_HMAC_SECRET`, and `FIREBASE_SERVICE_ACCOUNT_JSON` if running outside GCP).
+1. Copy `.env.example` to `.env` and populate all production values (including `APP_URL=https://stagegrid.shop`, Stripe keys, `GEMINI_API_KEY`, `APPROVAL_LINK_HMAC_SECRET`, and `FIREBASE_SERVICE_ACCOUNT_JSON` if running outside GCP).
 2. Build and launch:
    ```bash
    docker compose build

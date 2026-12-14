@@ -178,6 +178,17 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
             </div>
 
             <div className="sm:col-span-2">
+              <label className="block text-neutral-300 mb-1">Web Address</label>
+              <input
+                type="url"
+                value={formData.website}
+                onChange={(e) => setFormData({ ...formData, website: e.target.value })}
+                placeholder="https://stagegrid.shop"
+                className="w-full px-3 py-2 bg-neutral-950 border border-neutral-800 rounded-lg text-white focus:outline-none focus:border-amber-400"
+              />
+            </div>
+
+            <div className="sm:col-span-2">
               <label className="block text-neutral-300 mb-1">Warehouse & Office Address</label>
               <input
                 type="text"

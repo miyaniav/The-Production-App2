@@ -11,7 +11,11 @@ import {
   upsertOrganizationRecord,
   WebhookEventLogStatus,
 } from '../services/billingStore.ts';
-import { applySubscriptionToOrg, getStripeClient } from '../services/stripeSync.ts';
+import {
+  applySubscriptionToOrg,
+  extractSubscriptionPeriodEnd,
+  getStripeClient,
+} from '../services/stripeSync.ts';
 import { isValidBillingInterval, isValidPlanTier } from '../../src/config/plans.ts';
 
 function extractInvoiceCustomerId(invoice: Stripe.Invoice): string {
@@ -195,42 +199,43 @@ export async function stripeWebhookHandler(req: Request, res: Response) {
       case 'checkout.session.completed':
       case 'checkout.session.async_payment_succeeded': {
         const session = event.data.object as Stripe.Checkout.Session;
-        const orgId = session.metadata?.orgId;
-        if (isValidOrgId(orgId)) {
-          const org = await getOrganizationRecord(orgId);
-          if (org) {
-            const customerId =
-              typeof session.customer === 'string'
-                ? session.customer
-                : session.customer?.id || org.stripeCustomerId;
-            const metaTier = isValidPlanTier(session.metadata?.planTier)
-              ? session.metadata.planTier
-              : undefined;
-            const metaInterval = isValidBillingInterval(session.metadata?.billingInterval)
-              ? session.metadata.billingInterval
-              : undefined;
+        const customerId =
+          typeof session.customer === 'string'
+            ? session.customer
+            : session.customer?.id || '';
+        const candidateOrgId = session.metadata?.orgId || session.client_reference_id;
+        const org =
+          (isValidOrgId(candidateOrgId) ? await getOrganizationRecord(candidateOrgId) : null) ||
+          (customerId ? await findOrganizationByStripeCustomer(customerId) : null);
+        if (org) {
+          const resolvedCustomerId = customerId || org.stripeCustomerId;
+          const metaTier = isValidPlanTier(session.metadata?.planTier)
+            ? session.metadata.planTier
+            : undefined;
+          const metaInterval = isValidBillingInterval(session.metadata?.billingInterval)
+            ? session.metadata.billingInterval
+            : undefined;
 
-            if (session.subscription) {
-              const sub =
-                typeof session.subscription === 'string'
-                  ? await stripe.subscriptions.retrieve(session.subscription)
-                  : session.subscription;
-              updatedOrg = await applySubscriptionToOrg(
-                { ...org, stripeCustomerId: customerId || org.stripeCustomerId },
-                sub,
-                metaTier,
-                metaInterval
-              );
-            } else {
-              updatedOrg = await upsertOrganizationRecord({
-                ...org,
-                stripeCustomerId: customerId || org.stripeCustomerId,
-                updatedAt: new Date().toISOString(),
-              });
-              console.warn(
-                '[Stripe Webhook] Checkout session completed without a subscription; billing status was not activated.'
-              );
-            }
+          if (session.subscription) {
+            const sub =
+              typeof session.subscription === 'string'
+                ? await stripe.subscriptions.retrieve(session.subscription)
+                : session.subscription;
+            updatedOrg = await applySubscriptionToOrg(
+              { ...org, stripeCustomerId: resolvedCustomerId },
+              sub,
+              metaTier,
+              metaInterval
+            );
+          } else {
+            updatedOrg = await upsertOrganizationRecord({
+              ...org,
+              stripeCustomerId: resolvedCustomerId,
+              updatedAt: new Date().toISOString(),
+            });
+            console.warn(
+              '[Stripe Webhook] Checkout session completed without a subscription; billing status was not activated.'
+            );
           }
         }
         break;
@@ -259,6 +264,8 @@ export async function stripeWebhookHandler(req: Request, res: Response) {
               stripeCustomerId: customerId || org.stripeCustomerId || null,
               stripeSubscriptionId: subscription.id || org.stripeSubscriptionId || null,
               subscriptionStatus: 'canceled',
+              currentPeriodEnd:
+                extractSubscriptionPeriodEnd(subscription) || org.currentPeriodEnd,
               cancelAtPeriodEnd: false,
               updatedAt: new Date().toISOString(),
             });

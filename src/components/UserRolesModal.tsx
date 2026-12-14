@@ -581,7 +581,7 @@ export const UserRolesModal: React.FC<UserRolesModalProps> = ({ isOpen, onClose 
                   <input
                     type="text"
                     required
-                    placeholder="e.g. Jordan Hayes"
+                    placeholder="Full Name"
                     value={newMemberForm.displayName}
                     onChange={(e) => setNewMemberForm({ ...newMemberForm, displayName: e.target.value })}
                     className="w-full px-3 py-2 bg-neutral-950 border border-neutral-800 rounded-lg text-white focus:outline-none focus:border-amber-400"
@@ -593,7 +593,7 @@ export const UserRolesModal: React.FC<UserRolesModalProps> = ({ isOpen, onClose 
                   <input
                     type="email"
                     required
-                    placeholder="e.g. jordan.hayes@inthewindav.com"
+                    placeholder="name@company.com"
                     value={newMemberForm.email}
                     onChange={(e) => setNewMemberForm({ ...newMemberForm, email: e.target.value })}
                     className="w-full px-3 py-2 bg-neutral-950 border border-neutral-800 rounded-lg text-white focus:outline-none focus:border-amber-400"
