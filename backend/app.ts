@@ -1,9 +1,12 @@
 import express, { Express } from 'express';
+import helmet from 'helmet';
 import { apiRouter } from './routes/index.ts';
 import { stripeWebhookRouter } from './routes/stripeWebhook.ts';
 
 export function createBackendApp(): Express {
   const app = express();
+
+  app.use(helmet());
 
   // Required behind Cloud Run / reverse proxies for accurate protocol and rate limiting
   app.set('trust proxy', 1);
